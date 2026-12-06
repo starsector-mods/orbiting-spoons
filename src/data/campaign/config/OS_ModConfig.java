@@ -19,7 +19,8 @@ public class OS_ModConfig {
     private static String cachedHudStyle = null;
     private static boolean cachedWarnLow = true;
     private static boolean cachedSmoothFade = true;
-    private static long lastCheckMs = 0L;
+    private static boolean jsonLoadedOnce = false;
+    private static long lastLunaCheckMs = 0L;
 
     public static boolean isLunaLibEnabled() {
         if (Global.getSettings() == null || Global.getSettings().getModManager() == null) return false;
@@ -31,10 +32,12 @@ public class OS_ModConfig {
             cachedHudStyle = OS_LunaSettingsBridge.getString(MOD_ID, "os_hudStatusStyle", STYLE_COMPACT);
             cachedWarnLow = OS_LunaSettingsBridge.getBoolean(MOD_ID, "os_warnLowDuration", true);
             cachedSmoothFade = OS_LunaSettingsBridge.getBoolean(MOD_ID, "os_smoothFadeOnExpiry", true);
+            lastLunaCheckMs = System.currentTimeMillis();
             return;
         }
 
-        // Fallback to orbiting_spoons_config.json
+        // Load JSON fallback once (avoid reading from disk every second during gameplay)
+        jsonLoadedOnce = true;
         try {
             if (Global.getSettings() != null) {
                 JSONObject json = Global.getSettings().loadJSON(CONFIG_PATH);
@@ -69,9 +72,12 @@ public class OS_ModConfig {
     }
 
     private static void checkThrottle() {
-        long now = System.currentTimeMillis();
-        if (cachedHudStyle == null || (now - lastCheckMs > 1000L)) {
-            lastCheckMs = now;
+        if (isLunaLibEnabled()) {
+            long now = System.currentTimeMillis();
+            if (cachedHudStyle == null || (now - lastLunaCheckMs > 1000L)) {
+                refreshConfig();
+            }
+        } else if (!jsonLoadedOnce || cachedHudStyle == null) {
             refreshConfig();
         }
     }

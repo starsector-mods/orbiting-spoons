@@ -1,14 +1,10 @@
 package data.campaign;
 
-import java.util.ArrayList;
-import java.util.List;
-
 import com.fs.starfarer.api.BaseModPlugin;
 import com.fs.starfarer.api.Global;
-import com.fs.starfarer.api.campaign.comm.IntelInfoPlugin;
-import com.fs.starfarer.api.campaign.comm.IntelManagerAPI;
 import com.thoughtworks.xstream.XStream;
 import data.campaign.buffs.OS_ShoreLeaveBuff;
+import data.campaign.config.OS_ModConfig;
 import data.campaign.intel.OS_ShoreLeaveIntel;
 import data.campaign.intel.OS_SpoonDirectoryIntel;
 
@@ -16,8 +12,7 @@ public class OS_ModPlugin extends BaseModPlugin {
 
     /**
      * Called before save deserialization. Registers XStream aliases so that
-     * saves created with ANY prior version of the mod can always find our classes,
-     * even if we refactored packages or renamed things.
+     * saves created with prior versions of the mod can always resolve classes cleanly.
      */
     @Override
     public void configureXStream(XStream x) {
@@ -26,7 +21,6 @@ public class OS_ModPlugin extends BaseModPlugin {
         x.alias("OS_ShoreLeaveBuff", OS_ShoreLeaveBuff.class);
         x.alias("OS_ShoreLeaveIntel", OS_ShoreLeaveIntel.class);
         x.alias("OS_OfficerFriendship", OS_OfficerFriendship.class);
-        // Alias with full qualified names too so old saves with FQN references still work
         x.aliasPackage("data.campaign", "data.campaign");
     }
 
@@ -37,18 +31,21 @@ public class OS_ModPlugin extends BaseModPlugin {
         // Purge obsolete Shore Leave intel entries from older mod versions
         OS_ShoreLeaveIntel.cleanupLegacyIntel();
 
-        // Purge any legacy persistent scripts from older savegames (now transient)
+        // Purge any legacy persistent scripts or old permanent officer doctrine buffs from older savegames
         if (Global.getSector() != null) {
             Global.getSector().removeScriptsOfClass(OS_ShoreLeaveBuff.class);
+            if (Global.getSector().getPlayerFleet() != null) {
+                OS_OfficerFriendship.unapplyLoyalBonus(Global.getSector().getPlayerFleet());
+            }
         }
 
         // Sync buff state from save memory keys
         OS_ShoreLeaveBuff.syncOnLoad();
 
         // Refresh mod settings (LunaLib or JSON config)
-        data.campaign.config.OS_ModConfig.refreshConfig();
+        OS_ModConfig.refreshConfig();
 
-        // Ensure the directory intel exists (adds if missing, safe if already present)
+        // Ensure the directory intel exists
         OS_SpoonDirectoryIntel.addIntelIfNeeded();
     }
 

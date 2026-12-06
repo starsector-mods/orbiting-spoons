@@ -2,7 +2,6 @@ package data.campaign;
 
 import java.util.List;
 
-import com.fs.starfarer.api.Global;
 import com.fs.starfarer.api.campaign.CampaignFleetAPI;
 import com.fs.starfarer.api.campaign.InteractionDialogAPI;
 import com.fs.starfarer.api.campaign.rules.MemoryAPI;
@@ -12,6 +11,10 @@ import com.fs.starfarer.api.fleet.FleetMemberAPI;
 import com.fs.starfarer.api.impl.campaign.ids.Stats;
 import com.fs.starfarer.api.util.Misc;
 
+/**
+ * Manages officer Camaraderie (0-100%), personality meal preferences, and
+ * friendship-driven progression for skill retraining and mentoring XP.
+ */
 public class OS_OfficerFriendship {
 
     public static final String KEY_FRIENDSHIP = "$os_friendship";
@@ -20,12 +23,36 @@ public class OS_OfficerFriendship {
     public static final int THRESHOLD_RETRAIN = 50;
     public static final int THRESHOLD_LOYAL = 75;
 
+    public static final int BASE_RESPEC_CREDITS = 100000;
+    public static final int LOYAL_RESPEC_CREDITS = 50000;
+    public static final int SURVIVAL_BASE_RESPEC_CREDITS = 50000;
+    public static final int SURVIVAL_LOYAL_RESPEC_CREDITS = 25000;
+    public static final float SHORE_LEAVE_SYNERGY_DAYS = 2f;
+
+    public static boolean isSurvivalMode() {
+        try {
+            return com.fs.starfarer.api.Global.getSector() != null && com.fs.starfarer.api.Global.getSector().isExtMode();
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    /** Returns true if the officer is currently inactive / on leave in the player fleet (0.98.5a reserve duty). */
+    public static boolean isOfficerOnLeave(PersonAPI person) {
+        if (person == null || com.fs.starfarer.api.Global.getSector() == null
+                || com.fs.starfarer.api.Global.getSector().getPlayerFleet() == null
+                || com.fs.starfarer.api.Global.getSector().getPlayerFleet().getFleetData() == null) {
+            return false;
+        }
+        OfficerDataAPI data = com.fs.starfarer.api.Global.getSector().getPlayerFleet().getFleetData().getOfficerData(person);
+        return data != null && !data.isActivated();
+    }
+
     public static int getFriendship(PersonAPI person) {
         if (person == null) return 0;
         MemoryAPI mem = person.getMemoryWithoutUpdate();
         if (mem == null) return 0;
         if (!mem.contains(KEY_FRIENDSHIP)) {
-            // Default base relationship for newly recruited officers
             mem.set(KEY_FRIENDSHIP, 15);
             return 15;
         }
@@ -113,6 +140,47 @@ public class OS_OfficerFriendship {
         return getFriendship(person) >= THRESHOLD_LOYAL;
     }
 
+    /** Credit cost for Wardroom Tactical Debrief (50% discount at Loyal Confidant; scaled for Survival Mode). */
+    public static int getRespecCreditCost(PersonAPI person) {
+        if (isSurvivalMode()) {
+            return isLoyal(person) ? SURVIVAL_LOYAL_RESPEC_CREDITS : SURVIVAL_BASE_RESPEC_CREDITS;
+        }
+        return isLoyal(person) ? LOYAL_RESPEC_CREDITS : BASE_RESPEC_CREDITS;
+    }
+
+    /** Mentoring & Fleet Bonus XP multiplier tied to officer friendship tier. */
+    public static float getMentoringXpMultiplier(PersonAPI person) {
+        int fs = getFriendship(person);
+        if (fs >= THRESHOLD_LOYAL) return 1.50f;
+        if (fs >= THRESHOLD_RETRAIN) return 1.25f;
+        if (fs >= 25) return 1.10f;
+        return 1.00f;
+    }
+
+    /** Grants +2 days Shore Leave duration when dining with a Loyal Confidant or on a liked dish. */
+    public static float getShoreLeaveBonusDays(PersonAPI officer, String factionId) {
+        if (officer == null) return 0f;
+        if (isLoyal(officer) || getMealCamaraderieDelta(officer, factionId) >= 15) {
+            return SHORE_LEAVE_SYNERGY_DAYS;
+        }
+        return 0f;
+    }
+
+    public static String getFriendshipPerkSummary(PersonAPI person) {
+        int fs = getFriendship(person);
+        int baseCost = isSurvivalMode() ? SURVIVAL_BASE_RESPEC_CREDITS : BASE_RESPEC_CREDITS;
+        int loyalCost = isSurvivalMode() ? SURVIVAL_LOYAL_RESPEC_CREDITS : LOYAL_RESPEC_CREDITS;
+        if (fs >= THRESHOLD_LOYAL) {
+            return "Loyal Confidant: 50% off Skill Respec (" + Misc.getDGSCredits(loyalCost) + " cr), +50% Mentoring & Bonus XP, +2d Shore Leave";
+        } else if (fs >= THRESHOLD_RETRAIN) {
+            return "Trusted Comrade: Skill Respec unlocked (" + Misc.getDGSCredits(baseCost) + " cr), +25% Mentoring & Bonus XP";
+        } else if (fs >= 25) {
+            return "Favorable Colleague: +10% Mentoring & Bonus XP (50% unlocks Skill Respec)";
+        } else {
+            return "Professional Acquaintance: Build to 50% to unlock Skill Respec";
+        }
+    }
+
     public static String getPersonalityId(PersonAPI person) {
         if (person == null || person.getPersonalityAPI() == null) return "steady";
         return person.getPersonalityAPI().getId().toLowerCase().trim();
@@ -121,104 +189,93 @@ public class OS_OfficerFriendship {
     public static int getMealCamaraderieDelta(PersonAPI officer, String factionId) {
         if (officer == null) return 10;
         String p = getPersonalityId(officer);
-        String f = factionId != null ? factionId.toLowerCase().trim() : "independent";
+        String f = data.campaign.buffs.OS_ShoreLeaveBuff.normalizeFactionKey(factionId);
 
         boolean isNative = officer.getFaction() != null && officer.getFaction().getId().equalsIgnoreCase(f);
         int nativeBonus = isNative ? 5 : 0;
+        int onLeaveBonus = isOfficerOnLeave(officer) ? 5 : 0;
 
-        // Cargo banquets and famine relief
         if ("lobster_feast".equals(f)) {
-            if ("cautious".equals(p) || "timid".equals(p)) {
-                return 20;
-            }
-            return 25;
+            return (("cautious".equals(p) || "timid".equals(p)) ? 20 : 25) + onLeaveBonus;
         }
-
         if ("luxury_feast".equals(f)) {
-            if ("cautious".equals(p) || "timid".equals(p) || "steady".equals(p)) {
-                return 20;
-            }
-            return 15;
+            return (("cautious".equals(p) || "timid".equals(p) || "steady".equals(p)) ? 20 : 15) + onLeaveBonus;
         }
-
         if ("famine_stew".equals(f)) {
-            if ("timid".equals(p) || "steady".equals(p)) {
-                return 15;
-            }
-            return 10;
+            return (("timid".equals(p) || "steady".equals(p)) ? 15 : 10) + onLeaveBonus;
         }
 
+        int baseDelta;
         switch (p) {
             case "reckless":
-                // Likes: charred ribs (pirates), greasy diner platter (independent), volcanic fish & fuel schnapps (sindrian_diktat)
-                if ("pirates".equals(f) || "pirate".equals(f) || "independent".equals(f) || "sindrian_diktat".equals(f) || "diktat".equals(f)) {
-                    return 15 + nativeBonus;
+                if ("pirates".equals(f) || "independent".equals(f) || "sindrian_diktat".equals(f)) {
+                    baseDelta = 15 + nativeBonus;
+                } else if ("tritachyon".equals(f) || "luddic_path".equals(f) || "persean".equals(f)) {
+                    baseDelta = isNative ? 0 : -5;
+                } else {
+                    baseDelta = 10 + nativeBonus;
                 }
-                // Dislikes: synthetic foam (tritachyon), penance broth (luddic_path), finger food (persean)
-                if ("tritachyon".equals(f) || "tri_tachyon".equals(f) || "luddic_path".equals(f) || "path".equals(f) || "persean".equals(f) || "persean_league".equals(f)) {
-                    return isNative ? 0 : -5;
-                }
-                return 10 + nativeBonus;
+                break;
 
             case "timid":
-                // Likes: comforting hearth bread & pie (luddic_church), warm diner classic (independent)
-                if ("luddic_church".equals(f) || "church".equals(f) || "independent".equals(f)) {
-                    return 15 + nativeBonus;
+                if ("luddic_church".equals(f) || "independent".equals(f)) {
+                    baseDelta = 15 + nativeBonus;
+                } else if ("pirates".equals(f) || "luddic_path".equals(f) || "sindrian_diktat".equals(f)) {
+                    baseDelta = isNative ? 0 : -5;
+                } else {
+                    baseDelta = 10 + nativeBonus;
                 }
-                // Dislikes: pulsating fungus (pirates), grim penance mud (luddic_path), throat-burning peppers/schnapps (sindrian_diktat)
-                if ("pirates".equals(f) || "pirate".equals(f) || "luddic_path".equals(f) || "path".equals(f) || "sindrian_diktat".equals(f) || "diktat".equals(f)) {
-                    return isNative ? 0 : -5;
-                }
-                return 10 + nativeBonus;
+                break;
 
             case "aggressive":
-                // Likes: iron combat brisket (hegemony), fiery flatfish & schnapps (sindrian_diktat), charred scraper ribs (pirates)
-                if ("hegemony".equals(f) || "sindrian_diktat".equals(f) || "diktat".equals(f) || "pirates".equals(f) || "pirate".equals(f)) {
-                    return 15 + nativeBonus;
+                if ("hegemony".equals(f) || "sindrian_diktat".equals(f) || "pirates".equals(f)) {
+                    baseDelta = 15 + nativeBonus;
+                } else if ("luddic_path".equals(f) || "tritachyon".equals(f) || "luddic_church".equals(f)) {
+                    baseDelta = isNative ? 0 : -5;
+                } else {
+                    baseDelta = 10 + nativeBonus;
                 }
-                // Dislikes: watery turnip slop (luddic_path), fake polymer gel (tritachyon), sweet pastry (luddic_church)
-                if ("luddic_path".equals(f) || "path".equals(f) || "tritachyon".equals(f) || "tri_tachyon".equals(f) || "luddic_church".equals(f) || "church".equals(f)) {
-                    return isNative ? 0 : -5;
-                }
-                return 10 + nativeBonus;
+                break;
 
             case "cautious":
-                // Likes: sterile optimized synth-steak (tritachyon), clean lean skewers (persean), mil-spec navy ration (hegemony)
-                if ("tritachyon".equals(f) || "tri_tachyon".equals(f) || "persean".equals(f) || "persean_league".equals(f) || "hegemony".equals(f)) {
-                    return 15 + nativeBonus;
+                if ("tritachyon".equals(f) || "persean".equals(f) || "hegemony".equals(f)) {
+                    baseDelta = 15 + nativeBonus;
+                } else if ("pirates".equals(f) || "independent".equals(f) || "luddic_path".equals(f)) {
+                    baseDelta = isNative ? 0 : -5;
+                } else {
+                    baseDelta = 10 + nativeBonus;
                 }
-                // Dislikes: uninspected gutter biohazard (pirates), heavy artery grease (independent), unpasteurized dysentery risk (luddic_path)
-                if ("pirates".equals(f) || "pirate".equals(f) || "independent".equals(f) || "luddic_path".equals(f) || "path".equals(f)) {
-                    return isNative ? 0 : -5;
-                }
-                return 10 + nativeBonus;
+                break;
 
             case "steady":
             default:
-                // Likes: honest diner classic (independent), dependable naval staple (hegemony), native cuisine
                 if ("independent".equals(f) || "hegemony".equals(f) || isNative) {
-                    return 15 + nativeBonus;
+                    baseDelta = 15 + nativeBonus;
+                } else if ("luddic_path".equals(f) || "tritachyon".equals(f)) {
+                    baseDelta = isNative ? 0 : -5;
+                } else {
+                    baseDelta = 10 + nativeBonus;
                 }
-                // Dislikes: punishment turnip water (luddic_path), artificial amino paste (tritachyon)
-                if ("luddic_path".equals(f) || "path".equals(f) || "tritachyon".equals(f) || "tri_tachyon".equals(f)) {
-                    return isNative ? 0 : -5;
-                }
-                return 10 + nativeBonus;
+                break;
         }
+        return baseDelta >= 0 ? (baseDelta + onLeaveBonus) : baseDelta;
     }
 
     public static String getOfficerFoodPreferenceHint(PersonAPI officer, String factionId) {
         if (officer == null) return "";
         String p = getPersonalityId(officer);
-        String f = factionId != null ? factionId.toLowerCase().trim() : "independent";
-        int delta = getMealCamaraderieDelta(officer, factionId);
+        String f = data.campaign.buffs.OS_ShoreLeaveBuff.normalizeFactionKey(factionId);
+        int delta = getMealCamaraderieDelta(officer, f);
         boolean isNative = officer.getFaction() != null && officer.getFaction().getId().equalsIgnoreCase(f);
 
         if ("lobster_feast".equals(f)) {
-            return "[Banquet | +" + delta + "% Camaraderie]\nFresh Volturnian catch: a legendary morale feast that cements deep wardroom loyalty.";
+            return "[Banquet | +" + delta + "% Camaraderie] Fresh Volturnian catch prized across the wardroom.";
         }
         if ("luxury_feast".equals(f)) {
-            return "[Banquet | +" + delta + "% Camaraderie]\nPre-Collapse vintage: an extraordinary reminder of Domain culture that inspires long-term commitment.";
+            return "[Banquet | +" + delta + "% Camaraderie] Pre-Collapse vintage that builds deep wardroom trust.";
+        }
+        if ("famine_stew".equals(f)) {
+            return "[Relief | +" + delta + "% Camaraderie] Feeding starving dockers earns strong officer respect.";
         }
 
         String tag;
@@ -230,344 +287,226 @@ public class OS_OfficerFriendship {
             tag = "[Neutral | +" + delta + "% Camaraderie]";
         }
 
-        String doctrineReason;
+        String reason;
         switch (p) {
             case "reckless":
-                if (delta >= 15) {
-                    doctrineReason = "Reckless Doctrine: Enjoys raw heat, charred meats, and high-proof spirits that keep watchstanders sharp on the edge.";
-                } else if (delta < 0) {
-                    doctrineReason = "Reckless Doctrine: Frustrated by sterile synthetic matrices, bland penance broths, and fussy ceremonial finger food.";
-                } else {
-                    doctrineReason = "Reckless Doctrine: Accepts any hot meal that keeps the ship burning.";
-                }
+                reason = delta >= 15 ? "Enjoys heavy heat, charred meat, and strong spirits."
+                       : delta < 0 ? "Dislikes sterile synth-gel, bland broth, and fussy finger food."
+                       : "Takes any hot plate before the next burn.";
                 break;
             case "timid":
-                if (delta >= 15) {
-                    doctrineReason = "Timid Doctrine: Values warm hearth food, fresh-baked bread, and a peaceful meal away from cockpit combat klaxons.";
-                } else if (delta < 0) {
-                    doctrineReason = "Timid Doctrine: Anxious around uninspected dive food, blistering spices, or caustic spirits that slow escort intercept reflexes.";
-                } else {
-                    doctrineReason = "Timid Doctrine: Appreciates a quiet, uninterrupted meal to settle frayed nerves.";
-                }
+                reason = delta >= 15 ? "Prefers warm hearth food and a quiet booth away from alarms."
+                       : delta < 0 ? "Wary of dive grease, blistering spices, and harsh rations."
+                       : "Appreciates a quiet, uninterrupted meal.";
                 break;
             case "aggressive":
-                if (delta >= 15) {
-                    doctrineReason = "Aggressive Doctrine: Craves dense combat protein and heavy calories to fuel aggressive forward momentum.";
-                } else if (delta < 0) {
-                    doctrineReason = "Aggressive Doctrine: Disdains watery rations, corporate gel matrices, and comfort pastries that dull offensive edge.";
-                } else {
-                    doctrineReason = "Aggressive Doctrine: Accepts standard provisions as functional fuel for the vanguard.";
-                }
+                reason = delta >= 15 ? "Wants dense protein and sharp spice to fuel the next sortie."
+                       : delta < 0 ? "Has no patience for watery broth, synth-gel, or sweet pastry."
+                       : "Treats standard fare as functional fuel.";
                 break;
             case "cautious":
-                if (delta >= 15) {
-                    doctrineReason = "Cautious Doctrine: Prioritizes hermetically sealed rations, verified hygiene, and controlled nutrition that prevent crew downtime.";
-                } else if (delta < 0) {
-                    doctrineReason = "Cautious Doctrine: Distrusts uninspected dive grease, heavy artery sludge, and unpasteurized water as unacceptable operational hazards.";
-                } else {
-                    doctrineReason = "Cautious Doctrine: Accepts reliable standard rations with verified preparation.";
-                }
+                reason = delta >= 15 ? "Prefers sealed rations, clean prep, and predictable nutrition."
+                       : delta < 0 ? "Distrusts uninspected grease and unfiltered water."
+                       : "Accepts reliable standard fare.";
                 break;
             case "steady":
             default:
-                if (delta >= 15) {
-                    doctrineReason = "Steady Doctrine: Values dependable, honest naval staples and authentic regional cooking that foster wardroom unity.";
-                } else if (delta < 0) {
-                    doctrineReason = "Steady Doctrine: Skeptical of tasteless synthetic cubes and punitive starvation broths that lower wardroom morale.";
-                } else {
-                    doctrineReason = "Steady Doctrine: Appreciates breaking bread together over a hot, solid meal.";
-                }
+                reason = delta >= 15 ? "Values honest naval staples and familiar regional cooking."
+                       : delta < 0 ? "Skeptical of synthetic cubes and punitive starvation broth."
+                       : "Appreciates breaking bread together over a hot plate.";
                 break;
         }
 
-        String nativeNote = isNative ? "\n- Native Heritage: +5% bonus for dining on regional comfort food." : "";
-        return tag + "\n" + doctrineReason + nativeNote;
+        String nativeNote = isNative ? " (+5% Native heritage bonus)" : "";
+        return tag + " " + reason + nativeNote;
     }
 
     public static String getMealReactionText(PersonAPI officer, String factionId) {
         if (officer == null) return "";
         String p = getPersonalityId(officer);
-        String f = factionId != null ? factionId.toLowerCase().trim() : "independent";
+        String f = data.campaign.buffs.OS_ShoreLeaveBuff.normalizeFactionKey(factionId);
         String name = officer.getNameString();
 
         switch (p) {
             case "reckless":
                 if ("lobster_feast".equals(f)) {
-                    return name + " cracks a claw with practiced ease, pouring a measure of drawn butter. \"Fresh ocean catch in the middle of a broken sector. When you've spent weeks chewing emergency nutrient paste in a depressurized hull, meals like this remind you why you fight to survive another burn.\"";
+                    return name + " cracks a claw with practiced ease. \"Fresh ocean catch in the middle of a broken sector. Meals like this remind you why you fight to survive another burn.\"";
                 } else if ("luxury_feast".equals(f)) {
-                    return name + " sips the century-aged vintage, eyeing the amber hue against the light. \"Pre-Collapse vintages... clean, untouched by reactor leaks or recycled water. We might catch a torpedo volley tomorrow, Captain, so let's drink the good stuff tonight.\"";
+                    return name + " eyes the amber vintage against the booth light. \"Pre-Collapse stock, untouched by recycled water. We might catch a torpedo volley tomorrow, Captain, so let's drink the good stuff tonight.\"";
                 } else if ("famine_stew".equals(f)) {
-                    return name + " scoops up the thick broth with a piece of crust. \"Hot, heavy, and real. When our supply line collapsed during the siege of Mayasura, we would have killed for a bowl like this. Good on you for feeding the dockers.\"";
-                } else if ("tritachyon".equals(f) || "tri_tachyon".equals(f)) {
-                    return name + " stares at the shimmering amino-cube with grim disgust. \"Synthetic gel matrices. Tastes identical to the survival paste we rationed when my frigate lost primary life support. If I wanted to feel like I was slowly freezing in a derelict, I'd vent the galley.\"";
-                } else if ("luddic_path".equals(f) || "path".equals(f)) {
-                    return name + " prods the watery turnip mash with a flat expression. \"Unsalted root slop. I've drifted on battery power eating worse, Captain, but there's no honor in starving your officers before an engagement.\"";
-                } else if ("persean".equals(f) || "persean_league".equals(f)) {
-                    return name + " shakes their head at the delicate olive plate and miniature skewers. \"Neat little garnishes and decorative skewers. Looks pretty on a League flagship's salon table, but it won't keep your blood warm when the main drive vents heat into the crew deck.\"";
-                } else if ("pirates".equals(f) || "pirate".equals(f)) {
-                    return name + " grins through the smoke, pulling tender meat from charred ribs. \"Charred over open heat, smelling of sulfur, and washed down with moonshine that strips reactor carbon. That's real void-rat fuel. Hits the gut like a hammer.\"";
-                } else if ("sindrian_diktat".equals(f) || "diktat".equals(f)) {
-                    return name + " downs the fiery liquor without blinking, savoring the blistering chili fish. \"Peppers hot enough to sear your lungs and liquor that smells like thruster propellant. That'll wake up a watchstander's reflexes faster than a battle klaxon.\"";
+                    return name + " scoops up the thick broth with a crust of bread. \"Hot, heavy, and real. Good on you for feeding the dockers.\"";
+                } else if ("tritachyon".equals(f)) {
+                    return name + " pokes the shimmering amino-cube with grim disgust. \"Tastes like the emergency paste we chewed when my frigate lost life support.\"";
+                } else if ("luddic_path".equals(f)) {
+                    return name + " prods the watery turnip mash. \"I've drifted on battery power eating worse, Captain, but there's no honor in starving your officers before a fight.\"";
+                } else if ("persean".equals(f)) {
+                    return name + " eyes the miniature skewers. \"Looks pretty on a League salon table, but it won't keep your blood warm when the drive vents.\"";
+                } else if ("pirates".equals(f)) {
+                    return name + " grins through the smoke, pulling meat off charred ribs. \"Smells like sulfur and strips reactor carbon. Real void-rat fuel.\"";
+                } else if ("sindrian_diktat".equals(f)) {
+                    return name + " downs the fiery liquor without blinking. \"Peppers hot enough to sear your lungs. Wakes up a watchstander faster than a battle klaxon.\"";
                 } else if ("independent".equals(f)) {
-                    return name + " digs into the thick stew and drains half the scalding coffee. \"Heavy beef, dense starch, and coffee strong enough to wake a dead helmsman. Honest fuel for officers who know any jump might be their last.\"";
-                } else {
-                    return name + " finishes their plate with steady determination, leaning back. \"Real heat, real flavor, Captain. As long as the engines turn and the mess serves hot food, I'm ready to take the ship into whatever awaits us.\"";
+                    return name + " drains half the scalding coffee. \"Heavy beef, dense starch, and coffee strong enough to wake a dead helmsman.\"";
                 }
+                return name + " clears their plate and leans back. \"Hot food and turning engines, Captain. I'm ready for whatever's out there.\"";
 
             case "timid":
                 if ("lobster_feast".equals(f)) {
-                    return name + " exhales quietly, savoring the butter-poached lobster. \"A rare luxury out here, Captain. On escort duty, your ears ring with radar pings and proximity warnings for hours. Sitting down to a feast like this... it settles the tremors in your hands.\"";
+                    return name + " exhales quietly over the butter-poached lobster. \"After hours of proximity pings on escort duty, sitting down to a meal like this actually settles my hands.\"";
                 } else if ("luxury_feast".equals(f)) {
-                    return name + " studies the delicate pastries and pre-Collapse vintage with genuine appreciation. \"Quiet elegance away from combat stations. When you spend every watch anticipating incoming torpedo spreads, a peaceful, dignified table is the best medicine a commander can ask for.\"";
+                    return name + " sips the pre-Collapse vintage with quiet appreciation. \"A peaceful table away from combat stations—best medicine a skipper can ask for.\"";
                 } else if ("famine_stew".equals(f)) {
-                    return name + " quietly breaks bread over the warm communal bowl. \"It's good to provide stability where we can, Captain. Defensive screening isn't just about weapon mounts: it's about keeping vulnerable people safe from the wolves in the dark.\"";
-                } else if ("pirates".equals(f) || "pirate".equals(f)) {
-                    return name + " eyes the smoking platter with disciplined caution. \"Unsealed grease, volatile moonshine, and an active dive full of armed corsairs. If we suffer an emergency deployment now, our reaction times on the point-defense grid will be severely compromised. I'll stick to water, Captain.\"";
-                } else if ("luddic_path".equals(f) || "path".equals(f)) {
-                    return name + " pushes the cloudy broth around their tin cup, brow furrowed. \"Grim rations, Captain. Defensive maneuvers demand absolute mental clarity and rapid tactical calculations. Living on thin root water is an invitation to pilot fatigue when the missiles start flying.\"";
-                } else if ("sindrian_diktat".equals(f) || "diktat".equals(f)) {
-                    return name + " wipes their brow after a tentative taste of the spiced skewers. \"The heat is overpowering, Captain... and high-proof schnapps will slow my intercept reflexes on the bridge. I need a clear head when we're tracking saturation missile barrages.\"";
-                } else if ("luddic_church".equals(f) || "church".equals(f)) {
-                    return name + " leans back against the wooden bench with visible relief, savoring the warm sourdough and cider. \"Fresh bread, real butter, and quiet. When you live under the constant howl of cockpit missile warnings, a peaceful hearth meal feels like heaven. Thank you, Captain.\"";
+                    return name + " breaks bread over the communal bowl. \"Good to keep vulnerable people fed when we can, Captain.\"";
+                } else if ("pirates".equals(f)) {
+                    return name + " eyes the smoking platter and armed corsairs nervously. \"Unsealed grease in a volatile dive... I'll stick to water, Captain.\"";
+                } else if ("luddic_path".equals(f)) {
+                    return name + " pushes the cloudy tin cup aside. \"Living on thin root water is a recipe for pilot fatigue when the missiles start flying.\"";
+                } else if ("sindrian_diktat".equals(f)) {
+                    return name + " wipes their brow after a cautious bite. \"Too much heat, Captain, and that liquor will slow my reflexes on the point-defense grid.\"";
+                } else if ("luddic_church".equals(f)) {
+                    return name + " leans back with visible relief, savoring the warm sourdough and cider. \"Fresh bread, real butter, and quiet. Thank you, Captain.\"";
                 } else if ("independent".equals(f)) {
-                    return name + " warms their hands against the coffee mug, nodding softly. \"Simple, hearty, and dependable. No tactical alarms, no incoming ordnance warnings: just solid food that lets an escort skipper breathe for an hour.\"";
-                } else {
-                    return name + " eats steadily, keeping an eye on the mess hall layout. \"Good, wholesome food, Captain. It's comforting to have a quiet meal before we take up screening positions around the fleet again.\"";
+                    return name + " warms their hands around the coffee mug. \"Simple, hearty, and no incoming ordnance warnings.\"";
                 }
+                return name + " eats steadily, keeping an eye on the exits. \"Good, wholesome food, Captain. Nice to catch a breath before the next sortie.\"";
 
             case "aggressive":
                 if ("lobster_feast".equals(f)) {
-                    return name + " efficiently dismantles the lobster tail, nodding approval. \"High-grade protein and morale fuel, Captain. Feeding the division like victors reinforces the expectation of victory. Let the crew taste success; then let's put them on the enemy's throat.\"";
+                    return name + " dismantles the lobster tail efficiently. \"Feed the wardroom like victors, Captain. Now let's put that morale on the enemy's throat.\"";
                 } else if ("luxury_feast".equals(f)) {
-                    return name + " cuts a portion of cured game, washing it down with vintage wine. \"Quality provisions demonstrate fleet supremacy, Captain. Our gun crews know we command the field when the wardroom eats like this. Now let's turn that morale into forward momentum.\"";
+                    return name + " cuts into the cured game. \"Good provisions keep the gun crews sharp. Let's turn this into forward momentum.\"";
                 } else if ("famine_stew".equals(f)) {
-                    return name + " downs the dense communal stew without hesitation. \"Field rations. Fills the tank and keeps the body operational. Good for garrison troops, but when we jump, my vanguard needs high-density calories to sustain aggressive combat maneuvers.\"";
-                } else if ("luddic_path".equals(f) || "path".equals(f)) {
-                    return name + " pushes the tin tray forward with sharp disdain. \"Watery turnip broth and boiled weeds. You can't sustain aggressive assault doctrine on negative caloric intake, Captain. My division burns energy pushing through enemy firing arcs; they need real protein, not ascetic starvation.\"";
-                } else if ("tritachyon".equals(f) || "tri_tachyon".equals(f)) {
-                    return name + " cuts into the synth-fillet with mechanical precision. \"Chemically processed nutrient paste. It hits the macronutrient targets on a datapad, but it does nothing for wardroom aggression. Tactical commanders need real fuel before we breach an enemy line, not corporate polymer.\"";
-                } else if ("luddic_church".equals(f) || "church".equals(f)) {
-                    return name + " breaks a piece of bread, eyeing the pastries with impatience. \"Wholesome harvest food, but too soft for an assault division. Comfort meals breed hesitation, Captain. I want my gunners hungry, focused, and ready to seize the initiative the moment shields drop.\"";
+                    return name + " finishes the dense stew without hesitation. \"Fills the tank and keeps the dockers on our side.\"";
+                } else if ("luddic_path".equals(f)) {
+                    return name + " pushes the tin tray away. \"Watery turnip broth. My division needs real protein, not ascetic starvation.\"";
+                } else if ("tritachyon".equals(f)) {
+                    return name + " slices the synth-fillet with cold disdain. \"Hits the numbers on a corporate datapad, does nothing for the blood.\"";
+                } else if ("luddic_church".equals(f)) {
+                    return name + " eyes the sweet pastries impatiently. \"Wholesome enough, Captain, but comfort food breeds hesitation.\"";
                 } else if ("hegemony".equals(f)) {
-                    return name + " slices through the dense iron brisket with steady, purposeful motions. \"Heavy protein, dense calories, and chicory coffee that sharpens the edge. That's proper combat fuel. Keeps the bridge division focused through high-G flanking burns.\"";
-                } else if ("sindrian_diktat".equals(f) || "diktat".equals(f)) {
-                    return name + " strips the spiced aquaculture skewer in one motion and nods firmly. \"Pungent spices and concentrated fuel. Sharpens your aggression and clears the sinuses. That's the energy we need when spearheading an assault formation.\"";
-                } else if ("pirates".equals(f) || "pirate".equals(f)) {
-                    return name + " consumes the charred ribs with brisk efficiency. \"Direct heat, dense meat, and liquor with teeth. No wasted pleasantries, no ceremonial nonsense: just raw fuel to keep the ship moving forward under fire.\"";
-                } else {
-                    return name + " finishes their meal with disciplined speed, checking their chronometer. \"Solid fuel, Captain. My division's caloric intake is set. Let's finish fleet prep, get out of dock, and take the fight to the enemy.\"";
+                    return name + " cuts through the dense iron brisket with approval. \"Heavy protein and chicory coffee. Proper combat fuel.\"";
+                } else if ("sindrian_diktat".equals(f)) {
+                    return name + " strips a spiced skewer clean. \"Clears the sinuses and sharpens the edge. That's vanguard fuel.\"";
+                } else if ("pirates".equals(f)) {
+                    return name + " makes quick work of the charred ribs. \"Direct heat, dense meat, no ceremonial nonsense.\"";
                 }
+                return name + " finishes with disciplined speed and checks their chrono. \"Solid fuel, Captain. Ready to undock.\"";
 
             case "cautious":
                 if ("lobster_feast".equals(f)) {
-                    return name + " inspects the fresh seafood before dining, nodding with measured satisfaction. \"Controlled cold-chain logistics from Volturn to our table. High in lean protein and essential electrolytes without risking gastrointestinal distress during high-G maneuvers. A sound logistical expenditure, Captain.\"";
+                    return name + " inspects the catch before dining, nodding with satisfaction. \"Clean cold-chain logistics from Volturn. Lean protein, zero spoilage risk.\"";
                 } else if ("luxury_feast".equals(f)) {
-                    return name + " checks the hermetic seals on the pre-Collapse containers before pouring. \"Flawless seal integrity preserved across cycles. High-grade logistics prevent spoilage, and reliable provisions keep bridge crews at peak alertness. An exceptional, risk-free ration.\"";
+                    return name + " checks the hermetic seals before pouring. \"Intact Domain preservation across cycles. Reliable provisions keep bridge watches alert.\"";
                 } else if ("famine_stew".equals(f)) {
-                    return name + " eats a measured portion of the boiled stew. \"Prolonged boiling guarantees sterilization, and stabilizing portside goodwill secures our supply lines during port calls. Sound operational foresight, Captain.\"";
-                } else if ("pirates".equals(f) || "pirate".equals(f)) {
-                    return name + " pushes the unsealed platter away with firm professionalism. \"Uninspected meat prepared in a poorly ventilated asteroid slipway is an unacceptable operational risk, Captain. Contracting dysentery or acute food poisoning mid-transit is an unforced tactical disaster. I will take sealed field rations aboard the flagship.\"";
+                    return name + " takes a measured portion. \"Long boiling ensures sterilization, and port goodwill protects our supply lines.\"";
+                } else if ("pirates".equals(f)) {
+                    return name + " slides the unsealed platter away. \"Uninspected meat in a poorly ventilated asteroid dive is an unforced medical casualty waiting to happen.\"";
                 } else if ("independent".equals(f)) {
-                    return name + " dabs away surface grease with a napkin, assessing the diner spread methodically. \"Heavy grease and uncalibrated sodium. Traditional spacer comfort, certainly, but sluggish reaction times on the tactical grid during an emergency hyperspace breakout are entirely preventable hazards. Moderation is essential.\"";
-                } else if ("luddic_path".equals(f) || "path".equals(f)) {
-                    return name + " declines the murky broth with a shake of the head. \"Unfiltered cistern water and uninspected tubers. Compromising fleet readiness with waterborne pathogens before an operational sortie violates every standard of combat logistics. We cannot afford crew downtime.\"";
-                } else if ("tritachyon".equals(f) || "tri_tachyon".equals(f)) {
-                    return name + " examines the sealed synthetic packet with methodical approval. \"Hermetically sealed, standardized nutrient density, and zero biological contaminants. Corporate synthetics might lack culinary soul, but from a logistics and crew readiness perspective, it eliminates all dietary risk on watch.\"";
-                } else if ("persean".equals(f) || "persean_league".equals(f)) {
-                    return name + " savors the lean grilled fish and clean citrus water with quiet approval. \"Lean protein, controlled preparation, and verified water purity. High-standard galley discipline that keeps the command team alert without bogging down digestion.\"";
+                    return name + " blots surface grease with a napkin. \"Traditional comfort, Captain, though heavy sodium slows bridge reflexes in an emergency scramble.\"";
+                } else if ("luddic_path".equals(f)) {
+                    return name + " declines the murky broth. \"Unfiltered cistern water before a sortie violates basic fleet hygiene.\"";
+                } else if ("tritachyon".equals(f)) {
+                    return name + " approves of the sealed composite tray. \"Hermetically sealed, standardized nutrition, zero contaminants. Sound logistics.\"";
+                } else if ("persean".equals(f)) {
+                    return name + " savors the lean skewers and citrus water. \"Clean preparation and verified water purity. Keeps the command team sharp.\"";
                 } else if ("hegemony".equals(f)) {
-                    return name + " nods over the mil-spec ration tin. \"Standardized naval packaging, verified shelf life, and tamper-evident seals. Predictable, hygienic, and resilient logistics. Exactly what an officer needs when maintaining standoff discipline in hostile space.\"";
-                } else {
-                    return name + " eats methodically, pacing each bite with professional discipline. \"Clean, balanced fuel, Captain. Fleet survival depends on operational discipline, beginning with what we put into our bodies before taking the watch.\"";
+                    return name + " nods over the stamped ration tin. \"Tamper-evident seals and predictable shelf life. Exactly what a watchstander needs.\"";
                 }
+                return name + " paces each bite methodically. \"Clean, balanced fuel, Captain.\"";
 
             case "steady":
             default:
                 if ("lobster_feast".equals(f)) {
-                    return name + " raises a glass of reef wine in quiet respect. \"An extraordinary spread, Captain. Breaking bread over a feast like this cements trust across the wardroom. A crew that eats together stands together when the hull starts ringing.\"";
+                    return name + " raises a glass in quiet respect. \"An extraordinary spread, Captain. A wardroom that breaks bread together holds the line together.\"";
                 } else if ("luxury_feast".equals(f)) {
-                    return name + " pauses, savoring the pre-Collapse vintage with quiet reverence. \"A rare glimpse of what humanity was before the Collapse, Captain. A solemn reminder that we are fighting to preserve something lasting out here in the fringes.\"";
+                    return name + " pauses over the vintage with quiet reverence. \"A rare reminder of what humanity built before the Collapse.\"";
                 } else if ("famine_stew".equals(f)) {
-                    return name + " sits quietly among the dockworkers, breaking coarse bread. \"Honest hot broth for working people who keep the stations turning. A captain who remembers the deckhands and dockers is a captain worth following into any system.\"";
-                } else if ("luddic_path".equals(f) || "path".equals(f)) {
-                    return name + " stirs the cloudy root broth with calm patience. \"Ascetic discipline has its place in theology, Captain, but thin water doesn't keep an engineer's hands steady on emergency reactor dampeners. Our people need dependable sustenance to hold the line.\"";
-                } else if ("tritachyon".equals(f) || "tri_tachyon".equals(f)) {
-                    return name + " chews through the synthetic cube with an impassive expression. \"Calibrated amino paste pressed into a neat mold. It sustains the human machine, Captain, but it lacks the soul that keeps sailors loyal to their ship. We eat it, and we carry on.\"";
+                    return name + " sits quietly among the dockworkers. \"A captain who remembers the deckhands is a captain worth following.\"";
+                } else if ("luddic_path".equals(f)) {
+                    return name + " stirs the cloudy broth patiently. \"Asceticism has its place, Captain, but thin water won't keep hands steady on the controls.\"";
+                } else if ("tritachyon".equals(f)) {
+                    return name + " chews the synth-cube impassively. \"Keeps the body running, Captain, though it's missing the soul of a real mess hall.\"";
                 } else if ("independent".equals(f)) {
-                    return name + " leans back against the bench with a quiet nod. \"Good, honest spacer fare, Captain. Heavy stew, hot bread, and black coffee. That's the staple diet that opened the hyper-lanes, and it will see us through the next sortie.\"";
+                    return name + " leans back with a quiet nod. \"Honest spacer fare, Captain. Stew, hot bread, and black coffee—what opened the hyper-lanes.\"";
                 } else if ("hegemony".equals(f)) {
-                    return name + " nods calmly over the iron ration tin. \"Standard naval commissary rations. Dependable, unpretentious, and solid. The crew knows what to expect, and the ship stays combat-ready without complaints.\"";
+                    return name + " nods calmly over the ration tin. \"Dependable naval commissary fare. The crew knows what to expect.\"";
                 } else if (officer.getFaction() != null && officer.getFaction().getId().equalsIgnoreCase(f)) {
-                    return name + " pauses, a faint smile touching weathered features as the familiar aroma rises. \"The authentic taste of home, Captain. You don't know how much it means to an old spacer to taste home cooking after cycles in the dark.\"";
-                } else {
-                    return name + " clears their plate and nods across the table with quiet gravity. \"Good hot food, Captain. The fleet runs best when the command staff takes time to break bread together before we burn.\"";
+                    return name + " pauses with a faint smile as the aroma rises. \"Taste of home, Captain. Means a lot after cycles in the dark.\"";
                 }
+                return name + " clears their plate with quiet gravity. \"Good hot food, Captain. Ready when you are.\"";
         }
     }
 
     public static int getRetrainingCamaraderieDelta(PersonAPI officer) {
         if (officer == null) return -15;
-        String p = getPersonalityId(officer);
-        switch (p) {
-            case "cautious": return -10; // Values analytical optimization
-            case "timid": return -10;    // Anxious to adapt if it keeps them safe
-            case "steady": return -15;   // Professional, but acknowledges strain
-            case "aggressive": return -20;// Deeply resents having offensive aggression second-guessed
-            case "reckless": return -20; // Furious at being told to hold back
-            default: return -15;
+        int base;
+        switch (getPersonalityId(officer)) {
+            case "cautious": base = -10; break;
+            case "timid": base = -10; break;
+            case "steady": base = -15; break;
+            case "aggressive": base = -20; break;
+            case "reckless": base = -20; break;
+            default: base = -15; break;
         }
+        // Inactive / On-Leave officers have more time to decompress during retraining (-5% less strain)
+        return isOfficerOnLeave(officer) ? Math.min(-5, base + 5) : base;
     }
 
     public static String getRetrainingReactionText(PersonAPI officer, String skillName) {
         if (officer == null) return "";
-        String p = getPersonalityId(officer);
         String name = officer.getNameString();
-        switch (p) {
+        switch (getPersonalityId(officer)) {
             case "cautious":
-                return name + " adjusts the tactical projection on their datapad, analyzing the engagement playback over black coffee. \"The telemetry logs don't lie, Captain. Retiring " + skillName + " alters our engagement envelope, but if the simulation models prove the doctrine improves fleet survivability margins, I will reprogram my bridge protocols accordingly.\"";
+                return name + " studies the playback over cooling coffee. \"The telemetry doesn't lie, Captain. Retiring " + skillName + " changes our envelope, but if it improves survival margins, I'll drill the new protocol.\"";
             case "timid":
-                return name + " traces the defensive screening perimeter on the datapad, sipping their coffee in the quiet mess. \"If divesting from " + skillName + " lets us lock down our escort grid more effectively, Captain... I'll spend the transit drilling the new firing arcs. Keeping our ships intact and our crews alive is what matters.\"";
+                return name + " traces the screening perimeter on their slate. \"If dropping " + skillName + " keeps our ships intact, Captain, I'll spend the transit drilling the new arcs.\"";
             case "steady":
-                return name + " sets down their coffee mug and calmly wipes clean the tactical slate between your plates. \"Doctrine adjustments are part of fleet command, Captain. It takes hours of bridge drills to overwrite muscle memory from " + skillName + ", but unity of command comes first. I'll have the watch standing ready for the new regimen.\"";
+                return name + " wipes the tactical slate clean between your plates. \"Overwriting muscle memory from " + skillName + " takes bridge drills, but unity of command comes first.\"";
             case "aggressive":
-                return name + " taps a blunt finger against the telemetry plot, frowning slightly before leaning forward. \"Stripping " + skillName + " feels counterintuitive when forward momentum wins engagements, Captain. But looking at our firing vectors across these debrief logs, I see where you're directing the fleet's spearhead. I'll adapt my tactical approach to drive the new doctrine home.\"";
+                return name + " frowns at the telemetry plot before nodding. \"Dropping " + skillName + " goes against instinct, Captain, but I see where you're aiming the spearhead. I'll adapt.\"";
             case "reckless":
-                return name + " drains the dregs of their black coffee and studies the scarred tactical slate with a grim, reflective nod. \"I've trusted " + skillName + " to pull my ship through burning reactor compartments and shattered hull plating, Captain. Letting go of hard-learned survival habits stings, but I trust your eye for the big picture. Tell the gun crews to recalibrate; I'll make the new doctrine work.\"";
+                return name + " drains the dregs of their coffee. \"" + skillName + " pulled me out of tight spots, Captain. Letting go stings, but I trust your eye. Tell the gunners to recalibrate.\"";
             default:
-                return name + " closes their datapad over empty plates and nods with professional resolve. \"Tactical debrief concluded, Captain. " + skillName + " has been retired from my doctrine profile. Ready to retrain on the next sortie.\"";
+                return name + " closes their datapad. \"" + skillName + " is off my roster, Captain. Ready to retrain.\"";
         }
     }
 
-    public static String getLoyalPerkName(PersonAPI person) {
-        String p = getPersonalityId(person);
-        switch (p) {
-            case "timid": return "Vigilant Early Warning";
-            case "cautious": return "Preventive Fleet Maintenance";
-            case "aggressive": return "Relentless Transit & Salvage";
-            case "reckless": return "Audacious Reactor Tuning";
-            case "steady":
-            default: return "Disciplined Watchstanding";
-        }
-    }
-
-    public static String getLoyalPerkSummary(PersonAPI person) {
-        String p = getPersonalityId(person);
-        switch (p) {
-            case "timid":
-                return "+10% Fleet Sensor Range, -5% Fleet Sensor Profile (Strict signature discipline)";
-            case "cautious":
-                return "-5% Fleet Supply Upkeep, +10% Ship Repair Rate (Methodical preventive logistics)";
-            case "aggressive":
-                return "+1 Sustained Fleet Burn, +10% Post-Battle Salvage (Aggressive expedition momentum)";
-            case "reckless":
-                return "-10% Fleet Hyperspace Fuel Consumption, -15% Emergency Burn & Jump CR Cost (Audacious drive tuning)";
-            case "steady":
-            default:
-                return "+5% Daily CR Recovery Rate, -15% Hazard / Solar Storm Damage (Disciplined bridge routines)";
-        }
-    }
-
-    public static void applyLoyalBonus(CampaignFleetAPI fleet) {
-        if (fleet == null || fleet.getFleetData() == null) return;
-        unapplyLoyalBonus(fleet);
-
-        List<OfficerDataAPI> officers = fleet.getFleetData().getOfficersCopy();
-        if (officers == null || officers.isEmpty()) return;
-
-        // Track personality types already applied to prevent duplicate stacking
-        java.util.Set<String> appliedPersonalities = new java.util.HashSet<>();
-
-        // Apply campaign doctrine for any officer who has reached Loyal Confidant status
-        for (OfficerDataAPI data : officers) {
-            PersonAPI person = data != null ? data.getPerson() : null;
-            if (person == null || person.isAICore()) continue;
-            if (!isLoyal(person)) continue;
-
-            String p = getPersonalityId(person);
-            if (appliedPersonalities.contains(p)) continue; // Fleet-level doctrine: 1 per personality type
-            appliedPersonalities.add(p);
-
-            String buffKey = BUFF_ID_OFFICER + "_" + p;
-            String name = person.getNameString();
-
-            switch (p) {
-                case "timid":
-                    fleet.getStats().getSensorRangeMod().modifyPercent(buffKey, 10f, "Vigilant sensor watch (" + name + ")");
-                    fleet.getStats().getSensorProfileMod().modifyPercent(buffKey, -5f, "Signature discipline (" + name + ")");
-                    break;
-                case "cautious":
-                    for (FleetMemberAPI m : fleet.getFleetData().getMembersListCopy()) {
-                        m.getStats().getRepairRatePercentPerDay().modifyPercent(buffKey, 10f, "Preventive maintenance (" + name + ")");
-                        m.getStats().getSuppliesPerMonth().modifyPercent(buffKey, -5f, "Preventive supply rationing (" + name + ")");
-                    }
-                    break;
-                case "aggressive":
-                    fleet.getStats().getDynamic().getMod(Stats.SUSTAINED_BURN_BONUS).modifyFlat(buffKey, 1f, "Aggressive transit momentum (" + name + ")");
-                    fleet.getStats().getDynamic().getStat(Stats.BATTLE_SALVAGE_MULT_FLEET).modifyPercent(buffKey, 10f, "Aggressive salvage scouring (" + name + ")");
-                    break;
-                case "reckless":
-                    fleet.getStats().getFuelUseHyperMult().modifyMult(buffKey, 0.90f, "Audacious reactor fuel tuning (" + name + ")");
-                    fleet.getStats().getDynamic().getStat(Stats.EMERGENCY_BURN_CR_MULT).modifyMult(buffKey, 0.85f, "Audacious transit maneuvers (" + name + ")");
-                    fleet.getStats().getDynamic().getStat(Stats.DIRECT_JUMP_CR_MULT).modifyMult(buffKey, 0.85f, "Audacious transit maneuvers (" + name + ")");
-                    break;
-                case "steady":
-                default:
-                    for (FleetMemberAPI m : fleet.getFleetData().getMembersListCopy()) {
-                        m.getStats().getBaseCRRecoveryRatePercentPerDay().modifyPercent(buffKey, 5f, "Disciplined watchstanding (" + name + ")");
-                        m.getStats().getDynamic().getStat(Stats.CORONA_EFFECT_MULT).modifyMult(buffKey, 0.85f, "Disciplined storm drills (" + name + ")");
-                    }
-                    break;
-            }
-        }
-    }
-
+    /**
+     * Legacy cleanup method: removes any permanent fleet-wide campaign doctrine modifiers
+     * applied by older versions of The Orbiting Spoon so existing saves stay clean.
+     */
     public static void unapplyLoyalBonus(CampaignFleetAPI fleet) {
         if (fleet == null || fleet.getFleetData() == null) return;
 
-        // Clean up standardized personality keys
         String[] personalities = new String[]{"timid", "cautious", "aggressive", "reckless", "steady"};
         for (String p : personalities) {
-            String buffKey = BUFF_ID_OFFICER + "_" + p;
-
-            fleet.getStats().getSensorRangeMod().unmodify(buffKey);
-            fleet.getStats().getSensorProfileMod().unmodify(buffKey);
-            fleet.getStats().getDynamic().getMod(Stats.SUSTAINED_BURN_BONUS).unmodify(buffKey);
-            fleet.getStats().getDynamic().getStat(Stats.BATTLE_SALVAGE_MULT_FLEET).unmodify(buffKey);
-            fleet.getStats().getFuelUseHyperMult().unmodify(buffKey);
-            fleet.getStats().getDynamic().getStat(Stats.EMERGENCY_BURN_CR_MULT).unmodify(buffKey);
-            fleet.getStats().getDynamic().getStat(Stats.DIRECT_JUMP_CR_MULT).unmodify(buffKey);
-
-            for (FleetMemberAPI m : fleet.getFleetData().getMembersListCopy()) {
-                m.getStats().getRepairRatePercentPerDay().unmodify(buffKey);
-                m.getStats().getSuppliesPerMonth().unmodify(buffKey);
-                m.getStats().getBaseCRRecoveryRatePercentPerDay().unmodify(buffKey);
-                m.getStats().getDynamic().getStat(Stats.CORONA_EFFECT_MULT).unmodify(buffKey);
-            }
+            stripOfficerKey(fleet, BUFF_ID_OFFICER + "_" + p);
         }
 
-        // Also clean up any legacy officerId-based keys if present
         List<OfficerDataAPI> officers = fleet.getFleetData().getOfficersCopy();
         if (officers != null) {
             for (OfficerDataAPI data : officers) {
                 PersonAPI person = data != null ? data.getPerson() : null;
                 if (person == null) continue;
-                String buffKey = BUFF_ID_OFFICER + "_" + person.getId();
-
-                fleet.getStats().getSensorRangeMod().unmodify(buffKey);
-                fleet.getStats().getSensorProfileMod().unmodify(buffKey);
-                fleet.getStats().getDynamic().getMod(Stats.SUSTAINED_BURN_BONUS).unmodify(buffKey);
-                fleet.getStats().getDynamic().getStat(Stats.BATTLE_SALVAGE_MULT_FLEET).unmodify(buffKey);
-                fleet.getStats().getFuelUseHyperMult().unmodify(buffKey);
-                fleet.getStats().getDynamic().getStat(Stats.EMERGENCY_BURN_CR_MULT).unmodify(buffKey);
-                fleet.getStats().getDynamic().getStat(Stats.DIRECT_JUMP_CR_MULT).unmodify(buffKey);
-
-                for (FleetMemberAPI m : fleet.getFleetData().getMembersListCopy()) {
-                    m.getStats().getRepairRatePercentPerDay().unmodify(buffKey);
-                    m.getStats().getSuppliesPerMonth().unmodify(buffKey);
-                    m.getStats().getBaseCRRecoveryRatePercentPerDay().unmodify(buffKey);
-                    m.getStats().getDynamic().getStat(Stats.CORONA_EFFECT_MULT).unmodify(buffKey);
-                }
+                stripOfficerKey(fleet, BUFF_ID_OFFICER + "_" + person.getId());
             }
+        }
+    }
+
+    private static void stripOfficerKey(CampaignFleetAPI fleet, String buffKey) {
+        fleet.getStats().getSensorRangeMod().unmodify(buffKey);
+        fleet.getStats().getSensorProfileMod().unmodify(buffKey);
+        fleet.getStats().getDynamic().getMod(Stats.SUSTAINED_BURN_BONUS).unmodify(buffKey);
+        fleet.getStats().getDynamic().getStat(Stats.BATTLE_SALVAGE_MULT_FLEET).unmodify(buffKey);
+        fleet.getStats().getFuelUseHyperMult().unmodify(buffKey);
+        fleet.getStats().getDynamic().getStat(Stats.EMERGENCY_BURN_CR_MULT).unmodify(buffKey);
+        fleet.getStats().getDynamic().getStat(Stats.DIRECT_JUMP_CR_MULT).unmodify(buffKey);
+
+        for (FleetMemberAPI m : fleet.getFleetData().getMembersListCopy()) {
+            m.getStats().getRepairRatePercentPerDay().unmodify(buffKey);
+            m.getStats().getSuppliesPerMonth().unmodify(buffKey);
+            m.getStats().getBaseCRRecoveryRatePercentPerDay().unmodify(buffKey);
+            m.getStats().getDynamic().getStat(Stats.CORONA_EFFECT_MULT).unmodify(buffKey);
         }
     }
 }

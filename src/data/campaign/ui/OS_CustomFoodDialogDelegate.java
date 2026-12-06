@@ -1,7 +1,6 @@
 package data.campaign.ui;
 
 import java.util.LinkedHashMap;
-import java.util.List;
 import java.util.Map;
 
 import com.fs.starfarer.api.Global;
@@ -31,11 +30,14 @@ import data.campaign.rulecmd.OS_OfficerMentoring;
 import data.campaign.rulecmd.OS_PickRandomOfficer;
 
 /**
- * Native graphical custom dialog overlay for browsing and selecting food courses
- * at "The Orbiting Spoon". Supports regional cuisines, cargo hold banquets,
- * famine relief stews, officer palate analysis, and live fleet morale perks.
+ * Native graphical custom dialog overlay for browsing and ordering pre-sortie meals
+ * at "The Orbiting Spoon". Supports distinct regional faction buffs, scaled cargo
+ * banquets, famine relief stew (with per-market cooldown), and seated officer palate synergy.
  */
 public class OS_CustomFoodDialogDelegate extends BaseCustomDialogDelegate {
+
+    public static final String KEY_FAMINE_RELIEF_CD = "$os_famine_relief_cd";
+    public static final float FAMINE_RELIEF_COOLDOWN_DAYS = 30f;
 
     public static class MealOption {
         public String id;
@@ -49,7 +51,7 @@ public class OS_CustomFoodDialogDelegate extends BaseCustomDialogDelegate {
         public String iconSprite;
         public String description;
         public String perkSummary;
-        public String doctrineImpact;
+        public String durationNote;
         public String officerOpinion;
         public boolean canAfford;
         public String unaffordableReason;
@@ -77,10 +79,15 @@ public class OS_CustomFoodDialogDelegate extends BaseCustomDialogDelegate {
         if (this.officer == null) {
             this.officer = OS_PickRandomOfficer.getActiveOfficerFromMemory(memoryMap);
         }
-        this.factionId = OS_PickRandomOfficer.getFactionId(dialog, memoryMap);
+        this.factionId = OS_ShoreLeaveBuff.normalizeFactionKey(OS_PickRandomOfficer.getFactionId(dialog, memoryMap));
         this.isWardroom = (this.officer != null);
 
         initMealOptions();
+    }
+
+    private int calculateBanquetCommodityCost(int crewCount) {
+        if (crewCount <= 0) return 1;
+        return Math.max(1, Math.min(10, (int) Math.ceil(crewCount / 250f)));
     }
 
     private void initMealOptions() {
@@ -88,14 +95,16 @@ public class OS_CustomFoodDialogDelegate extends BaseCustomDialogDelegate {
 
         CampaignFleetAPI playerFleet = Global.getSector() != null ? Global.getSector().getPlayerFleet() : null;
         long playerCredits = (playerFleet != null && playerFleet.getCargo() != null) ? (long) playerFleet.getCargo().getCredits().get() : 0;
+        int crewCount = (playerFleet != null && playerFleet.getCargo() != null) ? (int) playerFleet.getCargo().getCrew() : 0;
         int lobsterInCargo = (playerFleet != null && playerFleet.getCargo() != null) ? (int) playerFleet.getCargo().getCommodityQuantity(Commodities.LOBSTER) : 0;
         int luxuryInCargo = (playerFleet != null && playerFleet.getCargo() != null) ? (int) playerFleet.getCargo().getCommodityQuantity(Commodities.LUXURY_GOODS) : 0;
         int foodInCargo = (playerFleet != null && playerFleet.getCargo() != null) ? (int) playerFleet.getCargo().getCommodityQuantity(Commodities.FOOD) : 0;
 
+        int banquetQty = calculateBanquetCommodityCost(crewCount);
+
         FactionAPI faction = Global.getSector().getFaction(factionId);
         MarketAPI market = dialog.getInteractionTarget() != null ? dialog.getInteractionTarget().getMarket() : null;
 
-        // Check food shortage / deficit
         boolean hasFoodShortage = false;
         if (market != null) {
             if (market.hasCondition(Conditions.EVENT_FOOD_SHORTAGE)) {
@@ -106,21 +115,17 @@ public class OS_CustomFoodDialogDelegate extends BaseCustomDialogDelegate {
         }
         int scarcityMult = hasFoodShortage ? 2 : 1;
 
-        // Multiplier: Flat 1x for Option 2 (Roleplay Premium)
-        int multiplier = 1;
-
-        // 1. Regional Specialty
-        List<OS_PickRandomOfficer.MenuItem> items = OS_PickRandomOfficer.getMenuItems(factionId);
-        OS_PickRandomOfficer.MenuItem regionalMeal = !items.isEmpty() ? items.get(0) :
-                new OS_PickRandomOfficer.MenuItem("orbiting_spoon_order_generic_set", "Loaded Spacer's Full-Burn Diner Set", 18);
-
-        int finalRegionalPrice = regionalMeal.basePrice * multiplier * scarcityMult;
+        // 1. Regional Specialty (Single source of truth from OS_ShoreLeaveBuff)
+        String regionalMealName = OS_ShoreLeaveBuff.getMealName(factionId);
+        int finalRegionalPrice = OS_ShoreLeaveBuff.getMealPrice(factionId) * scarcityMult;
+        float regionalBonusDays = OS_OfficerFriendship.getShoreLeaveBonusDays(officer, factionId);
+        float regionalDuration = OS_ShoreLeaveBuff.getBaseDuration(factionId) + regionalBonusDays;
 
         MealOption regional = new MealOption();
         regional.id = "meal_regional";
         regional.buffKey = factionId;
-        regional.title = (isWardroom ? "The Wardroom Cut: " : "Fleet Galley Spread: ") + regionalMeal.name;
-        regional.category = "Station Regional Specialty" + (hasFoodShortage ? " [Famine Rate x2]" : "");
+        regional.title = (isWardroom ? "Wardroom Spread: " : "Fleet Galley Spread: ") + regionalMealName;
+        regional.category = "Station Regional Specialty" + (hasFoodShortage ? " [Shortage x2]" : "");
         regional.creditCost = finalRegionalPrice;
         regional.costString = String.format("%,d credits", finalRegionalPrice);
 
@@ -134,28 +139,15 @@ public class OS_CustomFoodDialogDelegate extends BaseCustomDialogDelegate {
             }
         }
         regional.iconSprite = crest;
-
         regional.description = getRegionalDescription(factionId, isWardroom);
-        regional.perkSummary = "-5% Supply Upkeep, +5% Max CR & +10% CR Recovery (Combat Ships), +10% Sensor Profile, -5% Acceleration";
-        regional.doctrineImpact = OS_ShoreLeaveBuff.getMealPerkSummary(factionId);
-        regional.durationDays = "independent".equalsIgnoreCase(factionId) ? OS_ShoreLeaveBuff.INDIE_DURATION : OS_ShoreLeaveBuff.DEFAULT_DURATION;
+        regional.perkSummary = OS_ShoreLeaveBuff.getMealPerkSummary(factionId);
+        regional.durationDays = regionalDuration;
+        regional.durationNote = (int) regionalDuration + " days" + (regionalBonusDays > 0 ? " (includes +" + (int) regionalBonusDays + "d officer synergy)" : "");
 
-        List<PersonAPI> allOfficers = OS_PickRandomOfficer.getHumanOfficers();
         if (officer != null) {
-            if (allOfficers.size() > 1) {
-                StringBuilder sb = new StringBuilder();
-                sb.append("Wardroom Palates (").append(allOfficers.size()).append(" Officers Seated):");
-                for (PersonAPI p : allOfficers) {
-                    int delta = OS_OfficerFriendship.getMealCamaraderieDelta(p, factionId);
-                    String tag = (delta >= 15) ? "[Liked (+" + delta + "%)]" : (delta < 0 ? "[Disliked (" + delta + "%)]" : "[Neutral (+" + delta + "%)]");
-                    sb.append("\n- ").append(p.getNameString()).append(" (").append(p.getPersonalityAPI() != null ? p.getPersonalityAPI().getDisplayName() : "Steady").append("): ").append(tag);
-                }
-                regional.officerOpinion = sb.toString();
-            } else {
-                regional.officerOpinion = officer.getNameString() + "'s Palate: " + OS_OfficerFriendship.getOfficerFoodPreferenceHint(officer, factionId);
-            }
+            regional.officerOpinion = officer.getNameString() + "'s Palate: " + OS_OfficerFriendship.getOfficerFoodPreferenceHint(officer, factionId);
         } else {
-            regional.officerOpinion = "Bulk galley preparation ladled in pressure cauldrons for off-duty watchstanders.";
+            regional.officerOpinion = "Bulk galley preparation for off-duty watchstanders (No seated officer for Camaraderie/Mentoring XP).";
         }
 
         regional.canAfford = (playerCredits >= finalRegionalPrice);
@@ -164,106 +156,111 @@ public class OS_CustomFoodDialogDelegate extends BaseCustomDialogDelegate {
 
         mealOptions.put(regional.id, regional);
 
-        // 2. Volturnian Lobster Feast
+        // 2. Volturnian Lobster Feast (Scaled 1..10 by crew)
+        float lobsterBonusDays = OS_OfficerFriendship.getShoreLeaveBonusDays(officer, "lobster_feast");
+        float lobsterDuration = OS_ShoreLeaveBuff.getBaseDuration("lobster_feast") + lobsterBonusDays;
+
         MealOption lobster = new MealOption();
         lobster.id = "meal_lobster";
         lobster.buffKey = "lobster_feast";
-        lobster.title = "Volturnian Blue-Shell Lobster Feast";
-        lobster.category = "Cargo Hold Delicacy";
+        lobster.title = OS_ShoreLeaveBuff.getMealName("lobster_feast");
+        lobster.category = "Cargo Hold Provision";
         lobster.commodityId = Commodities.LOBSTER;
-        lobster.commodityCost = 1;
-        lobster.costString = "1x Lobster (Holds: " + lobsterInCargo + ")";
+        lobster.commodityCost = banquetQty;
+        lobster.costString = banquetQty + "x Volturnian Lobster (Holds: " + lobsterInCargo + ")";
 
         CommoditySpecAPI lobSpec = Global.getSettings().getCommoditySpec(Commodities.LOBSTER);
         lobster.iconSprite = (lobSpec != null) ? lobSpec.getIconName() : "graphics/commodities/lobster.png";
 
-        lobster.description = "Live azure-shelled lobster retrieved from cargo cryo-preservation, butter-poached with crushed garlic, coastal sea salt, and wild fennel. The gold standard of high-frontier culinary prestige.";
-        lobster.perkSummary = "-5% Supply Upkeep, +5% Max CR & +10% CR Recovery (Combat Ships), +10% Sensor Profile, -5% Acceleration";
-        lobster.doctrineImpact = "Persean High-Living: Extends Shore Leave duration to a full 3 weeks (21 days) with massive wardroom bonding.";
-        lobster.durationDays = 21f;
+        lobster.description = "Live blue-shell Volturnian lobster pulled from cryo-holds and butter-poached with garlic and sea salt. Scaled to feed your fleet (" + banquetQty + " unit" + (banquetQty == 1 ? "" : "s") + ").";
+        lobster.perkSummary = OS_ShoreLeaveBuff.getMealPerkSummary("lobster_feast");
+        lobster.durationDays = lobsterDuration;
+        lobster.durationNote = (int) lobsterDuration + " days" + (lobsterBonusDays > 0 ? " (includes +" + (int) lobsterBonusDays + "d officer synergy)" : "");
 
         if (officer != null) {
-            if (allOfficers.size() > 1) {
-                lobster.officerOpinion = "Wardroom Palates (" + allOfficers.size() + " Officers Seated): Universally revered (+15% Camaraderie to all officers). Highly celebrated across all combat doctrines.";
-            } else {
-                lobster.officerOpinion = officer.getNameString() + "'s Palate: Universally revered (+15% Camaraderie). Highly celebrated by Steady captains and predatory Aggressive vanguard officers.";
-            }
+            lobster.officerOpinion = officer.getNameString() + "'s Palate: " + OS_OfficerFriendship.getOfficerFoodPreferenceHint(officer, "lobster_feast");
         } else {
-            lobster.officerOpinion = "An unforgettable luxury banquet that elevates the entire fleet's morale across every deck.";
+            lobster.officerOpinion = "High-morale luxury banquet for the fleet (No seated officer for Camaraderie/Mentoring XP).";
         }
 
-        lobster.canAfford = (lobsterInCargo >= 1);
-        lobster.unaffordableReason = lobster.canAfford ? null : "Requires 1 unit of Volturnian Lobster in fleet cargo holds (Holds: " + lobsterInCargo + ")";
+        lobster.canAfford = (lobsterInCargo >= banquetQty);
+        lobster.unaffordableReason = lobster.canAfford ? null : "Requires " + banquetQty + "x Volturnian Lobster in cargo holds (Holds: " + lobsterInCargo + ")";
         mealOptions.put(lobster.id, lobster);
 
-        // 3. Domain Luxury Banquet
+        // 3. Domain Luxury Banquet (Scaled 1..10 by crew)
+        float luxuryBonusDays = OS_OfficerFriendship.getShoreLeaveBonusDays(officer, "luxury_feast");
+        float luxuryDuration = OS_ShoreLeaveBuff.getBaseDuration("luxury_feast") + luxuryBonusDays;
+
         MealOption luxury = new MealOption();
         luxury.id = "meal_luxury";
         luxury.buffKey = "luxury_feast";
-        luxury.title = "Domain-Era Vintage Luxury Banquet";
-        luxury.category = "Cargo Hold Delicacy";
+        luxury.title = OS_ShoreLeaveBuff.getMealName("luxury_feast");
+        luxury.category = "Cargo Hold Provision";
         luxury.commodityId = Commodities.LUXURY_GOODS;
-        luxury.commodityCost = 1;
-        luxury.costString = "1x Luxury Goods (Holds: " + luxuryInCargo + ")";
+        luxury.commodityCost = banquetQty;
+        luxury.costString = banquetQty + "x Luxury Goods (Holds: " + luxuryInCargo + ")";
 
         CommoditySpecAPI luxSpec = Global.getSettings().getCommoditySpec(Commodities.LUXURY_GOODS);
         luxury.iconSprite = (luxSpec != null) ? luxSpec.getIconName() : "graphics/commodities/luxury_goods.png";
 
-        luxury.description = "Air-locked canisters of pre-Collapse vintage wines, cured wild game, and vacuum-sealed heritage spices unsealed for the table. An extraordinary reminder of Old Earth splendor before the Gate Collapse.";
-        luxury.perkSummary = "-5% Supply Upkeep, +5% Max CR & +10% CR Recovery (Combat Ships), +10% Sensor Profile, -5% Acceleration";
-        luxury.doctrineImpact = "Old Earth Splendor: Extends Shore Leave to a full 3 weeks (21 days), rekindling ancient pride and deep wardroom solidarity.";
-        luxury.durationDays = 21f;
+        luxury.description = "Air-locked canisters of pre-Collapse vintages, cured game, and heritage spices unsealed for the table. Scaled to fleet crew (" + banquetQty + " unit" + (banquetQty == 1 ? "" : "s") + ").";
+        luxury.perkSummary = OS_ShoreLeaveBuff.getMealPerkSummary("luxury_feast");
+        luxury.durationDays = luxuryDuration;
+        luxury.durationNote = (int) luxuryDuration + " days" + (luxuryBonusDays > 0 ? " (includes +" + (int) luxuryBonusDays + "d officer synergy)" : "");
 
         if (officer != null) {
-            if (allOfficers.size() > 1) {
-                luxury.officerOpinion = "Wardroom Palates (" + allOfficers.size() + " Officers Seated): Universally appreciated (+12% Camaraderie to all officers). A solemn and refined reminder of Old Earth culture.";
-            } else {
-                luxury.officerOpinion = officer.getNameString() + "'s Palate: Universally appreciated (+12% Camaraderie). A solemn and refined reminder of what the Sector strives to rebuild.";
-            }
+            luxury.officerOpinion = officer.getNameString() + "'s Palate: " + OS_OfficerFriendship.getOfficerFoodPreferenceHint(officer, "luxury_feast");
         } else {
-            luxury.officerOpinion = "A rare taste of pre-Collapse civilization shared among your command crew and senior ratings.";
+            luxury.officerOpinion = "Pre-Collapse luxury provisions shared across senior decks (No seated officer for Camaraderie/Mentoring XP).";
         }
 
-        luxury.canAfford = (luxuryInCargo >= 1);
-        luxury.unaffordableReason = luxury.canAfford ? null : "Requires 1 unit of Luxury Goods in fleet cargo holds (Holds: " + luxuryInCargo + ")";
+        luxury.canAfford = (luxuryInCargo >= banquetQty);
+        luxury.unaffordableReason = luxury.canAfford ? null : "Requires " + banquetQty + "x Luxury Goods in cargo holds (Holds: " + luxuryInCargo + ")";
         mealOptions.put(luxury.id, luxury);
 
-        // 4. Communal Famine Relief Stew (Shown when station has food shortage)
+        // 4. Communal Famine Relief Stew (Shown during food shortage, 30-day per-market cooldown)
         if (hasFoodShortage) {
+            boolean onMarketCooldown = market != null && market.getMemoryWithoutUpdate() != null
+                    && market.getMemoryWithoutUpdate().getBoolean(KEY_FAMINE_RELIEF_CD);
+
+            float famineBonusDays = OS_OfficerFriendship.getShoreLeaveBonusDays(officer, "famine_stew");
+            float famineDuration = OS_ShoreLeaveBuff.getBaseDuration("famine_stew") + famineBonusDays;
+
             MealOption famine = new MealOption();
             famine.id = "meal_famine";
             famine.buffKey = "famine_stew";
-            famine.title = "Communal Famine Relief Stew";
+            famine.title = OS_ShoreLeaveBuff.getMealName("famine_stew");
             famine.category = "Emergency Relief [Station Food Crisis]";
             famine.commodityId = Commodities.FOOD;
             famine.commodityCost = 10;
-            famine.costString = "10x Bulk Food (Holds: " + foodInCargo + ")";
+            famine.costString = "10x Food (Holds: " + foodInCargo + ")";
 
             CommoditySpecAPI foodSpec = Global.getSettings().getCommoditySpec(Commodities.FOOD);
             famine.iconSprite = (foodSpec != null) ? foodSpec.getIconName() : "graphics/commodities/food.png";
 
-            famine.description = "Roll 10 pallets of staple grain and preserved rations from your hold into the cantina's depleted pantry. Giant pressure cauldrons brew a piping-hot communal stew for starving dockworkers, families, and ratings.";
-            famine.perkSummary = "-5% Supply Upkeep, +5% Max CR & +10% CR Recovery (Combat Ships), +10% Sensor Profile, -5% Acceleration (14 Days)";
-            famine.doctrineImpact = "Frontier Solidarity: Grants +5 Faction Reputation with " + ((market != null && market.getFaction() != null) ? market.getFaction().getDisplayName() : "the station") + " for humanitarian relief during a food crisis.";
-            famine.durationDays = 14f;
+            String factionName = (market != null && market.getFaction() != null) ? market.getFaction().getDisplayName() : "the station";
+            famine.description = "Roll 10 pallets of staple grain from your hold into the cantina's depleted pantry. Grants +5 Reputation with " + factionName + " (30-day cooldown per market).";
+            famine.perkSummary = OS_ShoreLeaveBuff.getMealPerkSummary("famine_stew");
+            famine.durationDays = famineDuration;
+            famine.durationNote = (int) famineDuration + " days" + (famineBonusDays > 0 ? " (includes +" + (int) famineBonusDays + "d officer synergy)" : "");
             famine.isEmergencyRelief = true;
 
             if (officer != null) {
-                if (allOfficers.size() > 1) {
-                    famine.officerOpinion = "Wardroom Palates (" + allOfficers.size() + " Officers Seated): Deeply respected (+10% Camaraderie to all officers). Even hardened combat commanders honor leadership that protects civilian lives.";
-                } else {
-                    famine.officerOpinion = officer.getNameString() + "'s Palate: Deeply respected (+10% Camaraderie). Even hardened combat commanders honor leadership that protects civilian lives.";
-                }
+                famine.officerOpinion = officer.getNameString() + "'s Palate: " + OS_OfficerFriendship.getOfficerFoodPreferenceHint(officer, "famine_stew");
             } else {
-                famine.officerOpinion = "The crew and local dockworkers break bread together in solemn, unforgettable gratitude.";
+                famine.officerOpinion = "Your crew and local dockworkers share hot bowls in gratitude.";
             }
 
-            famine.canAfford = (foodInCargo >= 10);
-            famine.unaffordableReason = famine.canAfford ? null : "Requires 10 units of Bulk Food in cargo holds (Holds: " + foodInCargo + ")";
+            if (onMarketCooldown) {
+                famine.canAfford = false;
+                famine.unaffordableReason = "This station's relief cauldrons were recently stocked (30-day per-market cooldown).";
+            } else {
+                famine.canAfford = (foodInCargo >= 10);
+                famine.unaffordableReason = famine.canAfford ? null : "Requires 10 units of Food in cargo holds (Holds: " + foodInCargo + ")";
+            }
             mealOptions.put(famine.id, famine);
         }
 
-        // Set default selected meal: first affordable option or regional
         boolean isDigesting = OS_ShoreLeaveBuff.isDigesting();
         selectedMealId = "meal_regional";
         if (!isDigesting) {
@@ -277,78 +274,44 @@ public class OS_CustomFoodDialogDelegate extends BaseCustomDialogDelegate {
     }
 
     private String getRegionalDescription(String factionId, boolean isWardroom) {
-        String f = (factionId != null) ? factionId.toLowerCase().trim() : "independent";
-        switch (f) {
+        switch (OS_ShoreLeaveBuff.normalizeFactionKey(factionId)) {
             case "hegemony":
-                return isWardroom ?
-                        "A thick bowl of iron-rich soy stew served with dense shipboard biscuits, sharp aged synth-cheese, and steaming black chicory coffee on polished naval tableware." :
-                        "Piping hot iron-rich soy stew ladled over dense hardtack biscuits, washed down with scalded chicory coffee engineered to keep watchstanders sharp through a twelve-hour patrol burn.";
+                return "Thick iron-rich soy stew, dense shipboard hardtack, aged synth-cheese, and scalded black chicory coffee engineered for twelve-hour patrol burns.";
             case "tritachyon":
-            case "tri_tachyon":
-                return isWardroom ?
-                        "A matte-black composite tray unseals to reveal laser-seared prime synth-fillet, iridescent amino-gel cubes, and chilled nootropic soda. Mathematically optimized to sharpen neural latency without gastrointestinal drag." :
-                        "High-efficiency synth-steaks and electrolyte gels served in sealed contractor pods with chilled nootropic sodas to maintain shift alertness.";
+                return "Laser-seared prime synth-fillet, iridescent amino-gel cubes, and chilled nootropic soda calibrated to sharpen sensor focus and bridge latency.";
             case "sindrian_diktat":
-            case "diktat":
-            case "sindrian":
-                return isWardroom ?
-                        "A polished brass platter of split Volturnian lobster tail glistening in fiery pepper butter, skewers of spiced flatfish, and a chilled carafe of purple reef wine beneath the Lion's banners." :
-                        "Fiery pepper-butter flatfish skewers, savory marine flatbread, and carafes of chilled reef wine served under azure display tanks.";
+                return "Split Volturnian lobster tail in fiery pepper butter, spiced flatfish skewers, and chilled purple reef wine served under the Lion's banners.";
             case "luddic_church":
-            case "church":
-                return isWardroom ?
-                        "A heavy ceramic bowl of roasted fowl and barley pie, stone-ground sourdough with yellow churned butter, and steaming spiced orchard cider. Honest, grounding hearth food." :
-                        "Thick sourdough loaves, roasted root vegetables, and hot spiced cider shared along communal wooden trestles away from the hum of machinery.";
+                return "Roasted fowl and barley pie, stone-ground sourdough with churned butter, and hot spiced orchard cider—real soil-grown hearth recovery.";
             case "luddic_path":
-            case "path":
-                return isWardroom ?
-                        "Dented tin mess kits with boiled wild turnip mash, tough salted mutton, bitter broth, and dark herbal tea. Coarse, unspiced fuel meant only to keep combatants alive and upright." :
-                        "Coarse turnip mash and scorched bitter broth ladled straight from iron cauldrons to sustain fighters in the field.";
+                return "Boiled wild turnip mash, tough salted mutton, and bitter herbal broth in dented tin kits—austere endurance rations for desperate burns.";
             case "pirates":
-            case "pirate":
-                return isWardroom ?
-                        "Blackened mystery ribs sizzling beside a peppery bowl of fungal goulash and caustic moonshine that stings the eyes. Hot, heavy, and packed with enough calories to fuel a raid." :
-                        "Charred ribs, peppery fungal mash, and harsh moonshine served on greasy sheet-metal trays over clattering dice games.";
+                return "Blackened mystery ribs, peppery fungal goulash, and caustic moonshine served on sheet metal over clattering dice games.";
             case "persean":
-            case "persean_league":
-            case "league":
-                return isWardroom ?
-                        "Rosemary-rubbed lamb skewers, herbed flatbread, saffron waterfowl rice, and chilled Kazeron citrus liqueur served on broad earthenware under breezy awnings." :
-                        "Roasted lamb skewers, herbed flatbread, and citrus aperitifs shared in a bustling taverna overlooking the harbor.";
+                return "Rosemary-rubbed lamb skewers, herbed flatbread, saffron waterfowl rice, and chilled Kazeron citrus liqueur for long trade runs.";
             default:
-                return isWardroom ?
-                        "Thick root-vegetable beef stew, golden waffles dripping in churned butter, and scalded black coffee in sturdy ceramic mugs. Heavy, honest spacer comfort." :
-                        "Piping-hot spacer's stew, griddled waffles, and endless black coffee engineered to fuel a watch through three consecutive hyperspace transitions.";
+                return "Thick root-vegetable beef stew, golden waffles drenched in butter, and scalded black coffee in chipped ceramic mugs.";
         }
     }
 
-    private String getMealArrivalNarration(String factionId, boolean isWardroom) {
-        String f = (factionId != null) ? factionId.toLowerCase().trim() : "independent";
-        switch (f) {
+    private String getMealArrivalNarration(String factionId) {
+        switch (OS_ShoreLeaveBuff.normalizeFactionKey(factionId)) {
             case "hegemony":
-                return "The antique Domain fabricator shudders with a deep hydraulic clunk, venting ozone as its heavy brass dispenser tray slides out. A stamped metal platter holds thick iron-rich soy stew, dense hardtack, and scalding chicory coffee. Austere, piping hot, and engineered to fuel a twelve-hour patrol burn.";
+                return "The stamped Domain fabricator shudders with a hydraulic clunk, dispensing heavy trays of iron-rich soy stew, hardtack, and scalding chicory coffee.";
             case "tritachyon":
-            case "tri_tachyon":
-                return "The modified Domain chassis hums at a high molecular frequency before unsealing its magnetic delivery hatch with a soft hiss of coolant vapor. A matte-black composite tray presents laser-seared synth-fillet, an iridescent amino-gel matrix, and chilled nootropic soda. Clean and mathematically optimized.";
+                return "The retrofitted matte-carbon chassis hums and unseals its magnetic hatch, presenting laser-seared synth-fillet, amino-gel cubes, and chilled nootropic soda.";
             case "sindrian_diktat":
-            case "diktat":
-            case "sindrian":
-                return "The brass-vented Domain machine roars like an orbital thruster as its steam pistons crack open. A polished platter emerges carrying split Volturnian lobster tail in fiery pepper butter, spiced aquaculture flatfish, and purple reef wine. Rich, decadent, and smelling of clarified butter and brine.";
+                return "Brass steam pistons hiss open as a polished platter emerges carrying split Volturnian lobster tail in fiery pepper butter and purple reef wine.";
             case "luddic_church":
-            case "church":
-                return "Spacers watch with quiet reverence as the Church-consecrated Domain thermal unit unlatches its heavy insulated door. A fragrant ceramic bowl of barley and roasted fowl pie emerges alongside dense stone-ground sourdough, churned butter, and steaming spiced cider. It tastes of fertile soil and honest labor.";
+                return "The Church-consecrated thermal unit unlatches its heavy insulated door, filling the alcove with the scent of roasted barley pie, warm sourdough, and spiced cider.";
             case "luddic_path":
-            case "path":
-                return "The battered, chip-hammered Domain unit groans in protest, its uncalibrated chute sputtering grey penance broth into a dented tin mess kit beside boiled turnip mash and salted mutton. Coarse, harsh, and completely unspiced: fuel meant only to keep a holy combatant upright.";
+                return "The dented, chip-hammered fabricator groans as its chute dispenses grey penance broth, boiled turnip mash, and tough salted mutton into tin mess kits.";
             case "pirates":
-            case "pirate":
-                return "Someone kicks the side of the junk-rigged Domain fabricator. It rattles violently, spits an acrid puff of grease smoke, and clangs open to dump sizzling blackened ribs, peppery fungal goulash, and caustic moonshine onto sheet metal. Fumes sting your eyes, but the heavy calories fuel a salvage run.";
+                return "Someone kicks the junk-rigged fabricator. It spits grease smoke and clangs open to dump sizzling blackened ribs, peppery fungal goulash, and caustic moonshine.";
             case "persean":
-            case "persean_league":
-            case "league":
-                return "The polished Domain fabricator smoothly uncouples its pressurized amphora line with a chime, dispensing rosemary-rubbed lamb skewers, herbed flatbread, saffron waterfowl rice, and chilled citrus liqueur onto earthenware. Crisp, fragrant, and reflecting the flourishing trade routes of the League.";
+                return "The restored brass-trimmed fabricator chimes softly, serving rosemary lamb skewers, herbed flatbread, saffron rice, and chilled citrus liqueur.";
             default:
-                return "The battered blue Domain fabricator hums reassuringly as its heavy dispensing hatch slides forward. A sturdy ceramic platter holds thick root-vegetable beef stew, golden waffles slathered in butter, and a mug of scalded black coffee. Honest, dependable spacer fare engineered for long burns.";
+                return "The battered blue Domain fabricator hums reassuringly as its hatch slides forward with thick beef stew, buttered waffles, and scalded black coffee.";
         }
     }
 
@@ -367,11 +330,9 @@ public class OS_CustomFoodDialogDelegate extends BaseCustomDialogDelegate {
         TooltipMakerAPI main = panel.createUIElement(width, height, true);
         main.getPosition().inTL(0f, 0f);
 
-        // Header
-        main.addSectionHeading("THE ORBITING SPOON: JURY-RIGGED DOMAIN CULINARY FABRICATOR", Alignment.MID, 0f);
+        main.addSectionHeading("THE ORBITING SPOON: PORTSIDE GALLEY & PRE-SORTIE PREP", Alignment.MID, 0f);
         main.addSpacer(8f);
 
-        // Context info
         CampaignFleetAPI playerFleet = Global.getSector() != null ? Global.getSector().getPlayerFleet() : null;
         long playerCredits = (playerFleet != null && playerFleet.getCargo() != null) ? (long) playerFleet.getCargo().getCredits().get() : 0;
         int lobsterInCargo = (playerFleet != null && playerFleet.getCargo() != null) ? (int) playerFleet.getCargo().getCommodityQuantity(Commodities.LOBSTER) : 0;
@@ -379,77 +340,64 @@ public class OS_CustomFoodDialogDelegate extends BaseCustomDialogDelegate {
         int foodInCargo = (playerFleet != null && playerFleet.getCargo() != null) ? (int) playerFleet.getCargo().getCommodityQuantity(Commodities.FOOD) : 0;
 
         String diningPartyText;
+        String highlightToken;
         if (officer != null) {
-            List<PersonAPI> allOfficers = OS_PickRandomOfficer.getHumanOfficers();
-            if (allOfficers.size() > 1) {
-                StringBuilder sb = new StringBuilder();
-                sb.append("Dining Party: Wardroom Command Staff (").append(allOfficers.size()).append(" Officers Seated: ");
-                for (int i = 0; i < allOfficers.size(); i++) {
-                    if (i > 0) sb.append(", ");
-                    sb.append(allOfficers.get(i).getNameString());
-                }
-                sb.append(")");
-                diningPartyText = sb.toString();
-            } else {
-                int fs = OS_OfficerFriendship.getFriendship(officer);
-                String tier = OS_OfficerFriendship.getTierName(fs);
-                diningPartyText = "Dining Party: Wardroom Table with " + officer.getNameString() + " (Level " + officer.getStats().getLevel() + ", Camaraderie: " + fs + "% [" + tier + "])";
-            }
+            int fs = OS_OfficerFriendship.getFriendship(officer);
+            String tier = OS_OfficerFriendship.getTierName(fs);
+            diningPartyText = "Seated Companion: " + officer.getNameString() + " (Level " + officer.getStats().getLevel() + ", Camaraderie: " + fs + "% [" + tier + "])";
+            highlightToken = officer.getNameString();
         } else {
             int crew = (playerFleet != null && playerFleet.getCargo() != null) ? (int) playerFleet.getCargo().getCrew() : 0;
             if (crew > 0) {
                 diningPartyText = "Dining Party: General Mess Hall with Fleet Crew (" + crew + " Spacers)";
+                highlightToken = "Fleet Crew";
             } else {
-                diningPartyText = "Dining Party: Automated Galley Service (Automated Fleet / Flagship Command Staff)";
+                diningPartyText = "Dining Party: Automated Galley Service (Flagship Command Staff)";
+                highlightToken = "Automated Galley Service";
             }
         }
-        main.addPara(diningPartyText, 2f, Misc.getHighlightColor(), officer != null ? (OS_PickRandomOfficer.getHumanOfficers().size() > 1 ? "Wardroom Command Staff" : officer.getNameString()) : "Fleet Crew");
+        main.addPara(diningPartyText, 2f, Misc.getHighlightColor(), highlightToken);
 
         String purserText = "Fleet Purser: " + String.format("%,d", playerCredits) + " credits | Holds: " +
                 lobsterInCargo + "x Lobster, " + luxuryInCargo + "x Luxury Goods, " + foodInCargo + "x Food";
         main.addPara(purserText, 2f, Misc.getGrayColor());
         main.addSpacer(6f);
 
-        // Morale / Digestion status
         boolean isDigesting = OS_ShoreLeaveBuff.isDigesting();
         if (isDigesting) {
             float digRemain = OS_ShoreLeaveBuff.getDigestionDaysRemaining();
             String activeMeal = OS_ShoreLeaveBuff.getMealName(OS_ShoreLeaveBuff.getActiveFaction());
             main.addPara(
-                    "Crew Satiation: The fleet is still working through leftovers from " + activeMeal + " (" + String.format("%.1f", digRemain) + " days remaining). Satiated spacers cannot stomach another full meal spread.",
-                    Misc.getNegativeHighlightColor(),
-                    4f
+                "Crew Satiation: Still working through " + activeMeal + " (" + String.format("%.1f", digRemain) + " days until next order).",
+                Misc.getNegativeHighlightColor(),
+                4f
             );
         } else if (OS_ShoreLeaveBuff.isBuffActive()) {
             int buffDays = (int) Math.ceil(OS_ShoreLeaveBuff.getDaysRemaining());
             String activeMeal = OS_ShoreLeaveBuff.getMealName(OS_ShoreLeaveBuff.getActiveFaction());
             main.addPara(
-                    "Fleet Morale: Shore Leave currently active (" + activeMeal + " - " + buffDays + " days remaining). Placing a new order will refresh and update your fleet's morale perks.",
-                    Misc.getPositiveHighlightColor(),
-                    4f
+                "Active Shore Leave: " + activeMeal + " (" + buffDays + "d left). Placing a new order replaces the active regional prep buff.",
+                Misc.getPositiveHighlightColor(),
+                4f
             );
         } else {
             main.addPara(
-                    "Galley Status: Hearth fired and ready to serve. Select a course below to feed your dining party.",
-                    Misc.getPositiveHighlightColor(),
-                    4f
+                "Galley Ready: Choose a regional pre-sortie meal or cargo provision below.",
+                Misc.getPositiveHighlightColor(),
+                4f
             );
         }
         main.addSpacer(10f);
 
-        // Meal Option Cards
         for (MealOption opt : mealOptions.values()) {
-            // Section heading for category
             main.addSectionHeading(opt.category.toUpperCase() + ": " + opt.title, Alignment.LMID, 6f);
             main.addSpacer(4f);
 
-            // Card body with image + text - pass contentWidth so paragraph text strictly wraps
             TooltipMakerAPI card = main.beginImageWithText(opt.iconSprite, 48f, contentWidth, false);
 
-            card.addPara("Cost / Provisions: %s", 0f, Misc.getTextColor(), Misc.getHighlightColor(), opt.costString);
+            card.addPara("Cost / Provisions: %s | Duration: %s", 0f, Misc.getTextColor(), Misc.getHighlightColor(), opt.costString, opt.durationNote);
             card.addPara(opt.description, 3f);
-            card.addPara("Fleet Morale Impact: %s", 3f, Misc.getTextColor(), Misc.getPositiveHighlightColor(), opt.perkSummary);
-            card.addPara("Cultural / Doctrine Impact: %s", 2f, Misc.getTextColor(), Misc.getHighlightColor(), opt.doctrineImpact);
+            card.addPara("Fleet Prep Effect: %s", 3f, Misc.getTextColor(), Misc.getPositiveHighlightColor(), opt.perkSummary);
 
             if (opt.officerOpinion != null && !opt.officerOpinion.isEmpty()) {
                 card.addPara("%s", 3f, Misc.getTextColor(), Misc.getHighlightColor(), opt.officerOpinion);
@@ -462,31 +410,27 @@ public class OS_CustomFoodDialogDelegate extends BaseCustomDialogDelegate {
             main.addImageWithText(4f);
             main.addSpacer(4f);
 
-            // Radio Button
             String radioLabel = "Select: " + opt.title + " (" + opt.costString + ")";
             ButtonAPI radioBtn = main.addAreaCheckbox(
-                    radioLabel,
-                    opt.id,
-                    Misc.getBasePlayerColor(),
-                    Misc.getDarkPlayerColor(),
-                    Misc.getBrightPlayerColor(),
-                    contentWidth,
-                    28f,
-                    2f,
-                    true
+                radioLabel,
+                opt.id,
+                Misc.getBasePlayerColor(),
+                Misc.getDarkPlayerColor(),
+                Misc.getBrightPlayerColor(),
+                contentWidth,
+                28f,
+                2f,
+                true
             );
 
-            boolean isSelected = opt.id.equals(selectedMealId);
-            radioBtn.setChecked(isSelected);
+            radioBtn.setChecked(opt.id.equals(selectedMealId));
 
             if (isDigesting) {
                 radioBtn.setEnabled(false);
                 radioBtn.setShowTooltipWhileInactive(true);
                 main.addTooltipTo(new com.fs.starfarer.api.ui.BaseTooltipCreator() {
                     @Override
-                    public float getTooltipWidth(Object tooltipParam) {
-                        return 300f;
-                    }
+                    public float getTooltipWidth(Object tooltipParam) { return 300f; }
                     @Override
                     public void createTooltip(TooltipMakerAPI tooltip, boolean expanded, Object tooltipParam) {
                         tooltip.addPara("The fleet is still digesting their previous meal.", 0f, Misc.getNegativeHighlightColor(), Misc.getNegativeHighlightColor());
@@ -497,9 +441,7 @@ public class OS_CustomFoodDialogDelegate extends BaseCustomDialogDelegate {
                 radioBtn.setShowTooltipWhileInactive(true);
                 main.addTooltipTo(new com.fs.starfarer.api.ui.BaseTooltipCreator() {
                     @Override
-                    public float getTooltipWidth(Object tooltipParam) {
-                        return 350f;
-                    }
+                    public float getTooltipWidth(Object tooltipParam) { return 350f; }
                     @Override
                     public void createTooltip(TooltipMakerAPI tooltip, boolean expanded, Object tooltipParam) {
                         tooltip.addPara(opt.unaffordableReason, 0f, Misc.getNegativeHighlightColor(), Misc.getNegativeHighlightColor());
@@ -517,19 +459,13 @@ public class OS_CustomFoodDialogDelegate extends BaseCustomDialogDelegate {
     }
 
     @Override
-    public boolean hasCancelButton() {
-        return true;
-    }
+    public boolean hasCancelButton() { return true; }
 
     @Override
-    public String getConfirmText() {
-        return "Place Order";
-    }
+    public String getConfirmText() { return "Place Order"; }
 
     @Override
-    public String getCancelText() {
-        return "Close Menu";
-    }
+    public String getCancelText() { return "Close Menu"; }
 
     @Override
     public void customDialogConfirm() {
@@ -540,24 +476,18 @@ public class OS_CustomFoodDialogDelegate extends BaseCustomDialogDelegate {
                 float digRemain = OS_ShoreLeaveBuff.getDigestionDaysRemaining();
                 String activeMeal = OS_ShoreLeaveBuff.getMealName(OS_ShoreLeaveBuff.getActiveFaction());
                 dialog.getTextPanel().addParagraph(
-                        "Your crew is still digesting leftover " + activeMeal + " (" + String.format("%.1f", digRemain) + " days remaining). Satiated spacers cannot stomach another full meal spread.",
-                        Misc.getNegativeHighlightColor()
+                    "Your crew is still digesting leftover " + activeMeal + " (" + String.format("%.1f", digRemain) + " days remaining).",
+                    Misc.getNegativeHighlightColor()
                 );
                 refreshDialogOptions();
                 return;
             }
 
             MealOption chosen = mealOptions.get(selectedMealId);
-            if (chosen == null) {
-                dialog.getTextPanel().addParagraph("No meal was selected.", Misc.getNegativeHighlightColor());
-                refreshDialogOptions();
-                return;
-            }
-
-            if (!chosen.canAfford) {
+            if (chosen == null || !chosen.canAfford) {
                 dialog.getTextPanel().addParagraph(
-                        chosen.unaffordableReason != null ? chosen.unaffordableReason : "You cannot afford this meal.",
-                        Misc.getNegativeHighlightColor()
+                    chosen != null && chosen.unaffordableReason != null ? chosen.unaffordableReason : "Unable to place this order.",
+                    Misc.getNegativeHighlightColor()
                 );
                 refreshDialogOptions();
                 return;
@@ -601,7 +531,6 @@ public class OS_CustomFoodDialogDelegate extends BaseCustomDialogDelegate {
         CampaignFleetAPI playerFleet = Global.getSector() != null ? Global.getSector().getPlayerFleet() : null;
         if (playerFleet == null || playerFleet.getCargo() == null) return;
 
-        // Deduct payment or commodities
         if (opt.commodityId != null && opt.commodityCost > 0) {
             float available = playerFleet.getCargo().getCommodityQuantity(opt.commodityId);
             if (available < opt.commodityCost) {
@@ -620,62 +549,52 @@ public class OS_CustomFoodDialogDelegate extends BaseCustomDialogDelegate {
             AddRemoveCommodity.addCreditsLossText(opt.creditCost, dialog.getTextPanel());
         }
 
-        // Famine Relief reputation bonus
         if (opt.isEmergencyRelief) {
             MarketAPI market = dialog.getInteractionTarget() != null ? dialog.getInteractionTarget().getMarket() : null;
-            if (market != null && market.getFaction() != null && !market.getFaction().isPlayerFaction()) {
-                CoreReputationPlugin.CustomRepImpact impact = new CoreReputationPlugin.CustomRepImpact();
-                impact.delta = 0.05f;
-                Global.getSector().adjustPlayerReputation(
+            if (market != null) {
+                if (market.getMemoryWithoutUpdate() != null) {
+                    market.getMemoryWithoutUpdate().set(KEY_FAMINE_RELIEF_CD, true, FAMINE_RELIEF_COOLDOWN_DAYS);
+                }
+                if (market.getFaction() != null && !market.getFaction().isPlayerFaction()) {
+                    CoreReputationPlugin.CustomRepImpact impact = new CoreReputationPlugin.CustomRepImpact();
+                    impact.delta = 0.05f;
+                    Global.getSector().adjustPlayerReputation(
                         new CoreReputationPlugin.RepActionEnvelope(CoreReputationPlugin.RepActions.CUSTOM, impact, null, dialog.getTextPanel(), true),
                         market.getFactionId()
-                );
+                    );
+                }
             }
         }
 
-        // Grant Shore Leave buff
         OS_ShoreLeaveBuff.applyBuff(dialog, opt.buffKey, opt.durationDays);
 
-        // Narrative meal arrival description
         String arrivalText;
         if ("lobster_feast".equals(opt.buffKey)) {
-            arrivalText = "You feed a pressurized cryo-crate of live blue-shell lobster into the raw-material hopper of 'The Orbiting Spoon'. The ancient machine's processors chime with forgotten Domain haute-cuisine protocols, steaming the butter-poached tails and cracking claws with surgical precision. The lavish aroma commands instant, reverent silence across the table.";
+            arrivalText = "You load pressurized cryo-crates of live blue-shell lobster into the hopper of 'The Orbiting Spoon'. The ancient machine chimes with forgotten Domain culinary protocols, steaming butter-poached tails for your table.";
         } else if ("luxury_feast".equals(opt.buffKey)) {
-            arrivalText = "You unseal vintage pre-Collapse luxury canisters into the fabricator's auxiliary gourmet bay. Centuries-old preservation seals pop as century-aged vintages breathe in decanters beside smoked delicacies. Sharing authentic Domain-era culinary luxury in this war-torn cycle is a profound reaffirmation of why we fight.";
+            arrivalText = "You unseal pre-Collapse luxury canisters into the fabricator's gourmet bay. Century-aged vintages breathe in decanters beside smoked delicacies.";
         } else if ("famine_stew".equals(opt.buffKey)) {
-            arrivalText = "Pallets of bulk grain and preserved ration bricks are emptied into the fabricator's primary hopper. 'The Orbiting Spoon' hums continuously at maximum output, boiling massive cauldrons of gratitude stew for the station's starving dockworkers.";
+            arrivalText = "Pallets of staple grain are emptied into the primary hopper. 'The Orbiting Spoon' hums at full output, brewing cauldrons of hot stew for the station's hungry dockworkers.";
         } else {
-            arrivalText = getMealArrivalNarration(factionId, isWardroom);
+            arrivalText = getMealArrivalNarration(factionId);
         }
         dialog.getTextPanel().addParagraph(arrivalText, Misc.getTextColor());
 
-        // Officer camaraderie & reaction
+        // Seated officer camaraderie & friendship-scaled mentoring XP
         if (officer != null) {
             String reaction = OS_OfficerFriendship.getMealReactionText(officer, opt.buffKey);
             if (reaction != null && !reaction.isEmpty()) {
                 dialog.getTextPanel().addParagraph(reaction, Misc.getTextColor());
             }
-            List<PersonAPI> allOfficers = OS_PickRandomOfficer.getHumanOfficers();
-            if (allOfficers.isEmpty()) {
-                int delta = OS_OfficerFriendship.getMealCamaraderieDelta(officer, opt.buffKey);
-                OS_OfficerFriendship.addFriendship(officer, delta, dialog);
-            } else {
-                for (PersonAPI p : allOfficers) {
-                    int delta = OS_OfficerFriendship.getMealCamaraderieDelta(p, opt.buffKey);
-                    OS_OfficerFriendship.addFriendship(p, delta, dialog);
-                }
-            }
+            int delta = OS_OfficerFriendship.getMealCamaraderieDelta(officer, opt.buffKey);
+            OS_OfficerFriendship.addFriendship(officer, delta, dialog);
+            OS_OfficerMentoring.awardDiningExperience(dialog, officer);
         }
 
-        // Award Dining Experience (Officer XP + Fleet Bonus XP or Crew Bonus XP)
-        OS_OfficerMentoring.awardDiningExperience(dialog, officer);
-
-        // Play UI sound safely
         if (Global.getSoundPlayer() != null) {
             Global.getSoundPlayer().playUISound("ui_cargo_food_drop", 1f, 1f);
         }
 
-        // Refresh interaction dialog options to reflect new state
         refreshDialogOptions();
     }
 
