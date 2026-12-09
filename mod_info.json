@@ -3,7 +3,7 @@
     "name": "The Orbiting Spoon",
     "author": "Anonymous",
     "version": "1.2.0",
-    "gameVersion": "0.98.5a-RC8",
+    "gameVersion": "0.98.5a-RC10",
     "description": "Adds 'The Orbiting Spoon', a portside galley and station mess hall with a custom graphical food menu UI, officer camaraderie, and regional Shore Leave buffs.",
     "modPlugin": "data.campaign.OS_ModPlugin",
     "jars": [
