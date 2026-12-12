@@ -36,7 +36,7 @@
 ### 2.4 Officer Friendship, Mentoring XP & Skill Retraining
 Dining and swapping war stories apply to your **seated officer**:
 - **Favorable Colleague (25%+):** `+10%` Officer Mentoring & Fleet Bonus XP.
-- **Trusted Comrade (50%+):** Unlocks **Wardroom Tactical Debrief** (unlearn any combat officer skill for `1 SP + 100,000 cr`, refunding Elite SP if applicable) and `+25%` Mentoring & Bonus XP.
+- **Trusted Comrade (50%+):** Unlocks **Wardroom Tactical Debrief** (unlearn any combat officer skill for `1 SP + 100,000 cr`) and `+25%` Mentoring & Bonus XP.
 - **Loyal Confidant (75%+):** **50% Respec Credit Discount** (`1 SP + 50,000 cr`), `+50%` Mentoring & Bonus XP, and `+2 days` Shore Leave duration when dining together.
 
 ### 2.5 The Spoon Directory (Intel)

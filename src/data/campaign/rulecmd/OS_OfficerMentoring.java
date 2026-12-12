@@ -216,8 +216,6 @@ public class OS_OfficerMentoring extends BaseCommandPlugin {
             return;
         }
 
-        float currentLevel = officer.getStats().getSkillLevel(skillId);
-        boolean wasElite = currentLevel > 1.0f;
         SkillSpecAPI spec = Global.getSettings().getSkillSpec(skillId);
         String skillName = spec != null ? spec.getName() : skillId;
 
@@ -239,16 +237,7 @@ public class OS_OfficerMentoring extends BaseCommandPlugin {
             AddRemoveCommodity.addCreditsLossText(respecCreditCost, dialog.getTextPanel());
         }
 
-        // 3. Refund Elite Story Point if applicable
-        if (wasElite && Global.getSector() != null && Global.getSector().getPlayerStats() != null) {
-            Global.getSector().getPlayerStats().addStoryPoints(1, dialog.getTextPanel(), false);
-            dialog.getTextPanel().addParagraph(
-                "Refunded 1 Story Point previously invested in making " + skillName + " Elite.",
-                Misc.getPositiveHighlightColor()
-            );
-        }
-
-        // 4. Cleanly unlearn skill and guarantee enough XP for the refunded level-up pick
+        // 3. Cleanly unlearn skill and guarantee enough XP for the refunded level-up pick
         officer.getStats().setSkillLevel(skillId, 0f);
         int curLevel = officer.getStats().getLevel();
         if (curLevel > 0) {
@@ -273,7 +262,7 @@ public class OS_OfficerMentoring extends BaseCommandPlugin {
             }
         }
 
-        // 5. Log feedback & reaction
+        // 4. Log feedback & reaction
         dialog.getTextPanel().setFontSmallInsignia();
         dialog.getTextPanel().addParagraph(
             officer.getNameString() + " has unlearned " + skillName + ". 1 skill point refunded for retraining in the fleet officer screen!",
@@ -287,7 +276,7 @@ public class OS_OfficerMentoring extends BaseCommandPlugin {
             dialog.getTextPanel().addParagraph(reaction, Misc.getTextColor());
         }
 
-        // 6. Personality-based Camaraderie strain
+        // 5. Personality-based Camaraderie strain
         int delta = OS_OfficerFriendship.getRetrainingCamaraderieDelta(officer);
         OS_OfficerFriendship.addFriendship(officer, delta, dialog);
     }
@@ -479,7 +468,6 @@ public class OS_OfficerMentoring extends BaseCommandPlugin {
                     }
                 }
 
-                String eliteNote = isElite ? "\n\nNote: This is an Elite skill. The Story Point invested to make it Elite will be refunded." : "";
                 int strain = OS_OfficerFriendship.getRetrainingCamaraderieDelta(officer);
 
                 options.setTooltip(
@@ -487,7 +475,7 @@ public class OS_OfficerMentoring extends BaseCommandPlugin {
                     "Unlearn " + skillName + ".\n\n" + desc +
                     "\n\nRefunds 1 skill point to re-spend in your fleet officer screen." +
                     "\nCost: " + RESPEC_SP_COST + " Story Point (100% bonus XP) and " + Misc.getDGSCredits(respecCreditCost) + " credits" + discountTag + "." +
-                    "\nCamaraderie Strain: " + strain + "%." + eliteNote + costReason
+                    "\nCamaraderie Strain: " + strain + "%." + costReason
                 );
             }
         }

@@ -657,7 +657,7 @@ public class OS_SpoonDirectoryIntel extends BaseIntelPlugin {
         addBullet(info, "Trusted Comrade (50%+): Unlocks Wardroom Tactical Debrief (unlearn any combat skill for " + baseCostStr + ") and +25% Mentoring & Bonus XP.", spad, Misc.getPositiveHighlightColor(), "50%+", baseCostStr, "+25%");
         addBullet(info, "Loyal Confidant (75%+): Cuts skill retraining credit cost in half (" + loyalCostStr + "), +50% Mentoring & Bonus XP, and +2 days Shore Leave duration when dining together.", spad, Misc.getPositiveHighlightColor(), "75%+", loyalCostStr, "+50%", "+2 days");
         addBullet(info, "On Leave Synergy: Inactive reserve officers earn +5% bonus Camaraderie when dining and suffer 5% less retraining strain.", spad, Misc.getHighlightColor(), "On Leave Synergy", "+5%");
-        addBullet(info, "Elite Skill Refund: Unlearning an Elite skill refunds the Story Point spent to make it Elite. Retraining temporarily strains Camaraderie (-10% to -20%).", spad, Misc.getHighlightColor(), "refunds the Story Point", "-10% to -20%");
+        addBullet(info, "Retraining temporarily strains Camaraderie (-10% to -20%).", spad, Misc.getHighlightColor(), "-10% to -20%");
         unindent(info);
         info.addSpacer(6f);
 
