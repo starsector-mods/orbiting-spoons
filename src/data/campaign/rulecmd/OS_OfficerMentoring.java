@@ -72,36 +72,100 @@ public class OS_OfficerMentoring extends BaseCommandPlugin {
         return Math.max(0f, MENTORING_COOLDOWN_DAYS - elapsed);
     }
 
+    public static OfficerDataAPI getOfficerData(PersonAPI officer) {
+        if (officer == null || Global.getSector() == null
+                || Global.getSector().getPlayerFleet() == null
+                || Global.getSector().getPlayerFleet().getFleetData() == null) {
+            return null;
+        }
+        return Global.getSector().getPlayerFleet().getFleetData().getOfficerData(officer);
+    }
+
+    public static int getOfficerMaxLevel(PersonAPI officer) {
+        if (officer == null) return 5;
+        try {
+            Object rawPlugin = Global.getSettings().getPlugin("officerLevelUp");
+            if (rawPlugin instanceof OfficerLevelupPlugin) {
+                return ((OfficerLevelupPlugin) rawPlugin).getMaxLevel(officer);
+            }
+        } catch (Throwable ignored) {}
+        return 5;
+    }
+
+    public static boolean canOfficerGainXP(PersonAPI officer) {
+        if (officer == null || officer.getStats() == null) return false;
+        if (Misc.isMercenary(officer)) return false;
+        return officer.getStats().getLevel() < getOfficerMaxLevel(officer);
+    }
+
+    public static String formatOfficerLevel(PersonAPI officer) {
+        if (officer == null || officer.getStats() == null) return "Lvl 1";
+        int lvl = Math.max(1, officer.getStats().getLevel());
+        OfficerDataAPI data = getOfficerData(officer);
+        if (data != null && data.canLevelUp()) {
+            return "Lvl " + lvl + " [Level-Up Ready]";
+        }
+        return "Lvl " + lvl;
+    }
+
     /**
-     * Awards mentoring Officer XP and friendship-scaled Fleet Bonus XP to the seated officer.
+     * Awards mentoring Officer XP (via OfficerDataAPI so clamping, mercenary exclusion,
+     * and level-up picks match vanilla) and friendship-scaled Fleet Bonus XP.
      * Dining without an officer does not print free Fleet Bonus XP.
      */
     public static void awardDiningExperience(InteractionDialogAPI dialog, PersonAPI officer) {
         if (Global.getSector() == null || officer == null || officer.getStats() == null) return;
 
+        OfficerDataAPI data = getOfficerData(officer);
         long officerXP = calculateOfficerXP(officer);
-        int levelBefore = officer.getStats().getLevel();
-        officer.getStats().addXP(officerXP);
-        int levelAfter = officer.getStats().getLevel();
 
         if (dialog != null && dialog.getTextPanel() != null) {
             dialog.getTextPanel().setFontSmallInsignia();
-            int fs = OS_OfficerFriendship.getFriendship(officer);
-            String tier = OS_OfficerFriendship.getTierName(fs);
+        }
 
-            dialog.getTextPanel().addParagraph(
-                officer.getNameString() + " gained " + Misc.getWithDGS(officerXP) + " Officer XP from wardroom mentoring (" + tier + ").",
-                Misc.getPositiveHighlightColor()
-            );
-            dialog.getTextPanel().highlightInLastPara(Misc.getHighlightColor(), officer.getNameString(), Misc.getWithDGS(officerXP), tier);
-
-            if (levelAfter > levelBefore) {
+        if (Misc.isMercenary(officer)) {
+            if (dialog != null && dialog.getTextPanel() != null) {
                 dialog.getTextPanel().addParagraph(
-                    officer.getNameString() + " has reached Level " + levelAfter + "! Allocate their new skill point in your fleet screen.",
+                    officer.getNameString() + " is a mercenary contractor and does not gain Officer XP.",
+                    Misc.getGrayColor()
+                );
+            }
+        } else if (!canOfficerGainXP(officer)) {
+            if (dialog != null && dialog.getTextPanel() != null) {
+                dialog.getTextPanel().addParagraph(
+                    officer.getNameString() + " is already at maximum officer level (" + officer.getStats().getLevel() + ").",
+                    Misc.getGrayColor()
+                );
+            }
+        } else if (data != null) {
+            boolean couldLevelBefore = data.canLevelUp();
+            data.addXP(officerXP, null, true);
+            boolean canLevelAfter = data.canLevelUp();
+            if (!couldLevelBefore && canLevelAfter && !data.isMadePicks()) {
+                data.makeSkillPicks();
+            }
+
+            if (dialog != null && dialog.getTextPanel() != null) {
+                int fs = OS_OfficerFriendship.getFriendship(officer);
+                String tier = OS_OfficerFriendship.getTierName(fs);
+
+                dialog.getTextPanel().addParagraph(
+                    officer.getNameString() + " gained " + Misc.getWithDGS(officerXP) + " Officer XP from wardroom mentoring (" + tier + ").",
                     Misc.getPositiveHighlightColor()
                 );
-                dialog.getTextPanel().highlightInLastPara(Misc.getHighlightColor(), "Level " + levelAfter);
+                dialog.getTextPanel().highlightInLastPara(Misc.getHighlightColor(), officer.getNameString(), Misc.getWithDGS(officerXP), tier);
+
+                if (!couldLevelBefore && canLevelAfter) {
+                    dialog.getTextPanel().addParagraph(
+                        officer.getNameString() + " is ready to level up! Allocate their new skill point in your fleet officer screen.",
+                        Misc.getPositiveHighlightColor()
+                    );
+                    dialog.getTextPanel().highlightInLastPara(Misc.getHighlightColor(), "ready to level up");
+                }
             }
+        }
+
+        if (dialog != null && dialog.getTextPanel() != null) {
             dialog.getTextPanel().setFontInsignia();
         }
 
@@ -189,8 +253,13 @@ public class OS_OfficerMentoring extends BaseCommandPlugin {
                 skillId = params.get(1).getString(memoryMap);
             }
 
-            if (skillId != null && hasSkill(officer, skillId)) {
+            if (skillId != null && hasSkill(officer, skillId) && OS_OfficerFriendship.canRetrain(officer)) {
                 performSkillRemoval(dialog, officer, skillId);
+            } else if (skillId != null && !OS_OfficerFriendship.canRetrain(officer)) {
+                dialog.getTextPanel().addParagraph(
+                    "Requires 50% Camaraderie [Trusted Comrade] before " + officer.getNameString() + " will retrain a combat skill.",
+                    Misc.getNegativeHighlightColor()
+                );
             }
             showDeleterMenu(dialog, officer);
             return true;
@@ -201,6 +270,24 @@ public class OS_OfficerMentoring extends BaseCommandPlugin {
     }
 
     private void performSkillRemoval(InteractionDialogAPI dialog, PersonAPI officer, String skillId) {
+        if (!OS_OfficerFriendship.canRetrain(officer)) {
+            dialog.getTextPanel().addParagraph(
+                "Requires 50% Camaraderie [Trusted Comrade] before " + officer.getNameString() + " will retrain a combat skill.",
+                Misc.getNegativeHighlightColor()
+            );
+            return;
+        }
+
+        int curLevel = officer.getStats().getLevel();
+        int maxLevel = getOfficerMaxLevel(officer);
+        if (curLevel <= 0 || curLevel > maxLevel) {
+            dialog.getTextPanel().addParagraph(
+                "Cannot safely refund a skill point for " + officer.getNameString() + " at level " + curLevel + " (current officer max level: " + maxLevel + ").",
+                Misc.getNegativeHighlightColor()
+            );
+            return;
+        }
+
         int respecCreditCost = OS_OfficerFriendship.getRespecCreditCost(officer);
         int playerSP = (Global.getSector() != null && Global.getSector().getPlayerStats() != null)
                 ? Global.getSector().getPlayerStats().getStoryPoints() : 0;
@@ -231,7 +318,7 @@ public class OS_OfficerMentoring extends BaseCommandPlugin {
             );
         }
 
-        // 2. Deduct credits (50k for Loyal Confidant, 100k for Trusted Comrade)
+        // 2. Deduct credits (standard: 100k / 50k Loyal; Survival: 50k / 25k Loyal)
         if (Global.getSector() != null && Global.getSector().getPlayerFleet() != null && Global.getSector().getPlayerFleet().getCargo() != null) {
             Global.getSector().getPlayerFleet().getCargo().getCredits().subtract(respecCreditCost);
             AddRemoveCommodity.addCreditsLossText(respecCreditCost, dialog.getTextPanel());
@@ -239,27 +326,22 @@ public class OS_OfficerMentoring extends BaseCommandPlugin {
 
         // 3. Cleanly unlearn skill and guarantee enough XP for the refunded level-up pick
         officer.getStats().setSkillLevel(skillId, 0f);
-        int curLevel = officer.getStats().getLevel();
-        if (curLevel > 0) {
-            officer.getStats().setLevel(curLevel - 1);
-            try {
-                Object rawPlugin = Global.getSettings().getPlugin("officerLevelUp");
-                if (rawPlugin instanceof OfficerLevelupPlugin) {
-                    long requiredXp = ((OfficerLevelupPlugin) rawPlugin).getXPForLevel(curLevel);
-                    if (officer.getStats().getXP() < requiredXp) {
-                        officer.getStats().setXP(requiredXp);
-                    }
+        officer.getStats().setLevel(curLevel - 1);
+        try {
+            Object rawPlugin = Global.getSettings().getPlugin("officerLevelUp");
+            if (rawPlugin instanceof OfficerLevelupPlugin) {
+                long requiredXp = ((OfficerLevelupPlugin) rawPlugin).getXPForLevel(curLevel);
+                if (officer.getStats().getXP() < requiredXp) {
+                    officer.getStats().setXP(requiredXp);
                 }
-            } catch (Throwable ignored) {}
-        }
+            }
+        } catch (Throwable ignored) {}
         officer.getStats().refreshCharacterStatsEffects();
 
-        // Trigger immediate skill pick availability in the fleet officer screen
-        if (Global.getSector() != null && Global.getSector().getPlayerFleet() != null && Global.getSector().getPlayerFleet().getFleetData() != null) {
-            OfficerDataAPI data = Global.getSector().getPlayerFleet().getFleetData().getOfficerData(officer);
-            if (data != null && data.canLevelUp()) {
-                data.makeSkillPicks();
-            }
+        // Trigger skill pick generation only if picks have not already been rolled
+        OfficerDataAPI data = getOfficerData(officer);
+        if (data != null && data.canLevelUp() && !data.isMadePicks()) {
+            data.makeSkillPicks();
         }
 
         // 4. Log feedback & reaction
@@ -309,19 +391,6 @@ public class OS_OfficerMentoring extends BaseCommandPlugin {
 
         officer.getMemoryWithoutUpdate().set(KEY_LAST_MENTORING_TIMESTAMP, Global.getSector().getClock().getTimestamp());
 
-        long officerXP = calculateOfficerXP(officer);
-        int levelBefore = officer.getStats().getLevel();
-        officer.getStats().addXP(officerXP);
-        int levelAfter = officer.getStats().getLevel();
-
-        long fleetBonus = calculateFleetBonusXP(officer, BASE_WARSTORIES_FLEET_BONUS_XP);
-        if (fleetBonus > 0 && Global.getSector() != null && Global.getSector().getPlayerStats() != null) {
-            Global.getSector().getPlayerStats().setBonusXPGainReason("from tactical mentoring & war stories with " + officer.getNameString());
-            Global.getSector().getPlayerStats().addBonusXP(fleetBonus, true, dialog.getTextPanel(), true);
-        }
-
-        OS_OfficerFriendship.addFriendship(officer, 5, dialog);
-
         String personality = OS_OfficerFriendship.getPersonalityId(officer);
         String narrative;
         switch (personality) {
@@ -345,21 +414,52 @@ public class OS_OfficerMentoring extends BaseCommandPlugin {
 
         dialog.getTextPanel().addParagraph(narrative, Misc.getTextColor());
 
-        dialog.getTextPanel().setFontSmallInsignia();
-        dialog.getTextPanel().addParagraph(
-            officer.getNameString() + " gained " + Misc.getWithDGS(officerXP) + " Officer XP from the mentoring session!",
-            Misc.getPositiveHighlightColor()
-        );
-        dialog.getTextPanel().highlightInLastPara(Misc.getHighlightColor(), officer.getNameString(), Misc.getWithDGS(officerXP));
+        // Apply Camaraderie before computing XP tier (matches dining flow)
+        OS_OfficerFriendship.addFriendship(officer, 5, dialog);
 
-        if (levelAfter > levelBefore) {
+        OfficerDataAPI data = getOfficerData(officer);
+        long officerXP = calculateOfficerXP(officer);
+
+        dialog.getTextPanel().setFontSmallInsignia();
+        if (Misc.isMercenary(officer)) {
             dialog.getTextPanel().addParagraph(
-                officer.getNameString() + " has reached Level " + levelAfter + "! A new skill point is available in your fleet officer screen.",
+                officer.getNameString() + " is a mercenary contractor and does not gain Officer XP.",
+                Misc.getGrayColor()
+            );
+        } else if (!canOfficerGainXP(officer)) {
+            dialog.getTextPanel().addParagraph(
+                officer.getNameString() + " is already at maximum officer level (" + officer.getStats().getLevel() + ").",
+                Misc.getGrayColor()
+            );
+        } else if (data != null) {
+            boolean couldLevelBefore = data.canLevelUp();
+            data.addXP(officerXP, null, true);
+            boolean canLevelAfter = data.canLevelUp();
+            if (!couldLevelBefore && canLevelAfter && !data.isMadePicks()) {
+                data.makeSkillPicks();
+            }
+
+            dialog.getTextPanel().addParagraph(
+                officer.getNameString() + " gained " + Misc.getWithDGS(officerXP) + " Officer XP from the mentoring session!",
                 Misc.getPositiveHighlightColor()
             );
-            dialog.getTextPanel().highlightInLastPara(Misc.getHighlightColor(), "Level " + levelAfter);
+            dialog.getTextPanel().highlightInLastPara(Misc.getHighlightColor(), officer.getNameString(), Misc.getWithDGS(officerXP));
+
+            if (!couldLevelBefore && canLevelAfter) {
+                dialog.getTextPanel().addParagraph(
+                    officer.getNameString() + " is ready to level up! A new skill point is available in your fleet officer screen.",
+                    Misc.getPositiveHighlightColor()
+                );
+                dialog.getTextPanel().highlightInLastPara(Misc.getHighlightColor(), "ready to level up");
+            }
         }
         dialog.getTextPanel().setFontInsignia();
+
+        long fleetBonus = calculateFleetBonusXP(officer, BASE_WARSTORIES_FLEET_BONUS_XP);
+        if (fleetBonus > 0 && Global.getSector() != null && Global.getSector().getPlayerStats() != null) {
+            Global.getSector().getPlayerStats().setBonusXPGainReason("from tactical mentoring & war stories with " + officer.getNameString());
+            Global.getSector().getPlayerStats().addBonusXP(fleetBonus, true, dialog.getTextPanel(), true);
+        }
 
         if (Global.getSoundPlayer() != null) {
             Global.getSoundPlayer().playUISound("ui_char_level_up", 1f, 1f);
@@ -394,10 +494,14 @@ public class OS_OfficerMentoring extends BaseCommandPlugin {
 
         int respecCreditCost = OS_OfficerFriendship.getRespecCreditCost(officer);
         boolean isLoyal = OS_OfficerFriendship.isLoyal(officer);
-        int maxSkills = officer.getStats().getLevel();
+        int rawLevel = officer.getStats().getLevel();
+        int maxLevel = getOfficerMaxLevel(officer);
+        int displayLevel = Math.max(1, rawLevel);
+        boolean hasPendingPick = getOfficerData(officer) != null && getOfficerData(officer).canLevelUp();
+        boolean canSafelyRemove = rawLevel > 0 && rawLevel <= maxLevel;
         List<SkillLevelAPI> learned = getLearnedCombatSkills(officer);
         int currentSkills = learned.size();
-        int openSlots = Math.max(0, maxSkills - currentSkills);
+        int openSlots = Math.max(0, rawLevel - currentSkills);
 
         int playerSP = (Global.getSector() != null && Global.getSector().getPlayerStats() != null)
                 ? Global.getSector().getPlayerStats().getStoryPoints() : 0;
@@ -407,14 +511,14 @@ public class OS_OfficerMentoring extends BaseCommandPlugin {
 
         dialog.getTextPanel().setFontSmallInsignia();
         dialog.getTextPanel().addParagraph(
-            "Wardroom Tactical Debrief: " + officer.getNameString() + " (Level " + maxSkills + " - Camaraderie: " + friendship + "% [" + tier + "])",
+            "Wardroom Tactical Debrief: " + officer.getNameString() + " (Level " + displayLevel + (hasPendingPick ? " [Level-Up Ready]" : "") + " - Camaraderie: " + friendship + "% [" + tier + "])",
             Misc.getHighlightColor()
         );
         dialog.getTextPanel().highlightInLastPara(Misc.getHighlightColor(), officer.getNameString(), friendship + "% [" + tier + "]");
 
         String discountTag = isLoyal ? " [Loyal Confidant 50% Discount]" : "";
         dialog.getTextPanel().addParagraph(
-            "Available Resources: " + playerSP + " Story Point" + (playerSP == 1 ? "" : "s") + " | " + Misc.getDGSCredits(playerCredits) + " credits (Cost: " + RESPEC_SP_COST + " SP & " + Misc.getDGSCredits(respecCreditCost) + " credits" + discountTag + ")",
+            "Available Resources: " + playerSP + " Story Point" + (playerSP == 1 ? "" : "s") + " | " + Misc.getDGSCredits(playerCredits) + " (Cost: " + RESPEC_SP_COST + " SP & " + Misc.getDGSCredits(respecCreditCost) + discountTag + ")",
             Misc.getHighlightColor()
         );
         dialog.getTextPanel().highlightInLastPara(Misc.getHighlightColor(), String.valueOf(playerSP), Misc.getDGSCredits(playerCredits), RESPEC_SP_COST + " SP", Misc.getDGSCredits(respecCreditCost));
@@ -423,7 +527,7 @@ public class OS_OfficerMentoring extends BaseCommandPlugin {
         StringBuilder sb = new StringBuilder();
         sb.append(officer.getNameString()).append(" spreads flight-recorder slates across the table.\n\n");
         sb.append("\"Scrubbing ingrained combat reflexes takes hours of telemetry review and bridge drills, Captain. Tell me which doctrine to retire from my regimen.\"\n\n");
-        sb.append("Current Combat Skills (").append(currentSkills).append("/").append(maxSkills).append(" slots utilized):\n");
+        sb.append("Current Combat Skills (").append(currentSkills).append("/").append(Math.max(rawLevel, currentSkills)).append(" slots utilized):\n");
         if (learned.isEmpty()) {
             sb.append("  - No combat skills currently learned");
         } else {
@@ -436,9 +540,17 @@ public class OS_OfficerMentoring extends BaseCommandPlugin {
         if (openSlots > 0) {
             sb.append("\nAvailable unspent skill slots: ").append(openSlots).append(" (Allocate via fleet officer screen)");
         }
+        if (hasPendingPick) {
+            sb.append("\nPending level-up pick ready in the fleet officer screen.");
+        }
         dialog.getTextPanel().addParagraph(sb.toString().trim(), Misc.getTextColor());
 
-        if (learned.isEmpty()) {
+        if (!canSafelyRemove) {
+            dialog.getTextPanel().addParagraph(
+                "Skill retraining unavailable: officer level (" + rawLevel + ") cannot be safely refunded under your current max officer level (" + maxLevel + ").",
+                Misc.getNegativeHighlightColor()
+            );
+        } else if (learned.isEmpty()) {
             dialog.getTextPanel().addParagraph(officer.getNameString() + " has no learned combat skills to forget.", Misc.getGrayColor());
         } else {
             for (SkillLevelAPI sl : learned) {
@@ -447,7 +559,7 @@ public class OS_OfficerMentoring extends BaseCommandPlugin {
                 boolean isElite = sl.getLevel() > 1.0f;
                 String optId = OPT_REMOVE_PREFIX + skillId;
 
-                options.addOption("Forget " + skillName + (isElite ? " [Elite]" : "") + " (" + RESPEC_SP_COST + " SP, " + Misc.getDGSCredits(respecCreditCost) + " credits)", optId);
+                options.addOption("Forget " + skillName + (isElite ? " [Elite]" : "") + " (" + RESPEC_SP_COST + " SP, " + Misc.getDGSCredits(respecCreditCost) + ")", optId);
 
                 boolean canAffordSP = playerSP >= RESPEC_SP_COST;
                 boolean canAffordCredits = playerCredits >= respecCreditCost;
@@ -460,22 +572,25 @@ public class OS_OfficerMentoring extends BaseCommandPlugin {
                 if (!canAfford) {
                     options.setEnabled(optId, false);
                     if (!canAffordSP && !canAffordCredits) {
-                        costReason = "\n\nCannot unlearn: Insufficient resources (Need " + RESPEC_SP_COST + " SP & " + Misc.getDGSCredits(respecCreditCost) + " credits).";
+                        costReason = "\n\nCannot unlearn: Insufficient resources (Need " + RESPEC_SP_COST + " SP & " + Misc.getDGSCredits(respecCreditCost) + ").";
                     } else if (!canAffordSP) {
                         costReason = "\n\nCannot unlearn: Requires " + RESPEC_SP_COST + " Story Point.";
                     } else {
-                        costReason = "\n\nCannot unlearn: Requires " + Misc.getDGSCredits(respecCreditCost) + " credits.";
+                        costReason = "\n\nCannot unlearn: Requires " + Misc.getDGSCredits(respecCreditCost) + ".";
                     }
                 }
 
+                String eliteWarning = isElite
+                        ? "\n\nWarning: Unlearning an Elite skill does NOT refund the Story Point spent to make it elite."
+                        : "";
                 int strain = OS_OfficerFriendship.getRetrainingCamaraderieDelta(officer);
 
                 options.setTooltip(
                     optId,
                     "Unlearn " + skillName + ".\n\n" + desc +
                     "\n\nRefunds 1 skill point to re-spend in your fleet officer screen." +
-                    "\nCost: " + RESPEC_SP_COST + " Story Point (100% bonus XP) and " + Misc.getDGSCredits(respecCreditCost) + " credits" + discountTag + "." +
-                    "\nCamaraderie Strain: " + strain + "%." + costReason
+                    "\nCost: " + RESPEC_SP_COST + " Story Point (100% bonus XP) and " + Misc.getDGSCredits(respecCreditCost) + discountTag + "." +
+                    "\nCamaraderie Strain: " + strain + "%." + eliteWarning + costReason
                 );
             }
         }

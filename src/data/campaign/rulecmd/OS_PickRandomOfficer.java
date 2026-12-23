@@ -12,8 +12,6 @@ import com.fs.starfarer.api.campaign.rules.MemKeys;
 import com.fs.starfarer.api.campaign.rules.MemoryAPI;
 import com.fs.starfarer.api.characters.OfficerDataAPI;
 import com.fs.starfarer.api.characters.PersonAPI;
-import com.fs.starfarer.api.impl.campaign.ids.Commodities;
-import com.fs.starfarer.api.impl.campaign.ids.Conditions;
 import com.fs.starfarer.api.impl.campaign.rulecmd.BaseCommandPlugin;
 import com.fs.starfarer.api.util.Misc;
 import data.campaign.OS_OfficerFriendship;
@@ -119,18 +117,9 @@ public class OS_PickRandomOfficer extends BaseCommandPlugin {
 
         String normalizedFaction = OS_ShoreLeaveBuff.normalizeFactionKey(factionId);
         String mealName = OS_ShoreLeaveBuff.getMealName(normalizedFaction);
-        int basePrice = OS_ShoreLeaveBuff.getMealPrice(normalizedFaction);
-
         MarketAPI market = dialog.getInteractionTarget() != null ? dialog.getInteractionTarget().getMarket() : null;
-        boolean hasFoodShortage = false;
-        if (market != null) {
-            if (market.hasCondition(Conditions.EVENT_FOOD_SHORTAGE)) {
-                hasFoodShortage = true;
-            } else if (market.getCommodityData(Commodities.FOOD) != null && market.getCommodityData(Commodities.FOOD).getDeficitQuantity() > 0) {
-                hasFoodShortage = true;
-            }
-        }
-        int finalPrice = basePrice * (hasFoodShortage ? 2 : 1);
+        int finalPrice = OS_ShoreLeaveBuff.getRegionalMealPrice(
+                normalizedFaction, market, OS_ShoreLeaveBuff.getSurvivalCateringCost());
         String priceFormatted = String.format("%,d", finalPrice);
 
         if (officer != null) {
@@ -145,17 +134,30 @@ public class OS_PickRandomOfficer extends BaseCommandPlugin {
             }
             options.setTooltip("orbiting_spoon_open_food_menu", menuTooltip);
 
-            options.addOption("Discuss vessel readiness with " + officer.getNameString(), "orbiting_spoon_chat_talk");
-            options.setTooltip("orbiting_spoon_chat_talk", "Converse with " + officer.getNameString() + " about readiness and doctrine (+5% Camaraderie once per week).");
+            MemoryAPI officerMem = officer.getMemoryWithoutUpdate();
+            boolean talkOnCd = officerMem != null && officerMem.getBoolean("$os_chatted_talk");
+            boolean portOnCd = officerMem != null && officerMem.getBoolean("$os_chatted_port");
+
+            options.addOption("Discuss vessel readiness with " + officer.getNameString() + (talkOnCd ? " (chat cooldown)" : ""), "orbiting_spoon_chat_talk");
+            options.setTooltip("orbiting_spoon_chat_talk", talkOnCd
+                    ? "Converse with " + officer.getNameString() + " about readiness and doctrine (Camaraderie bonus on 7-day cooldown)."
+                    : "Converse with " + officer.getNameString() + " about readiness and doctrine (+5% Camaraderie once per week).");
 
             boolean canMentor = OS_OfficerMentoring.canDoWarStories(officer);
             float daysRem = OS_OfficerMentoring.getWarStoriesDaysRemaining(officer);
+            boolean canGainXP = OS_OfficerMentoring.canOfficerGainXP(officer);
             long mentorXP = OS_OfficerMentoring.calculateOfficerXP(officer);
             long bonusXP = OS_OfficerMentoring.calculateFleetBonusXP(officer, OS_OfficerMentoring.BASE_WARSTORIES_FLEET_BONUS_XP);
             String mentorOptId = "orbiting_spoon_mentor_warstories";
             if (canMentor) {
-                options.addOption("Exchange war stories & mentor " + officer.getNameString() + " (+" + Misc.getWithDGS(mentorXP) + " XP)", mentorOptId);
-                options.setTooltip(mentorOptId, "Review combat telemetry with " + officer.getNameString() + ". Grants " + Misc.getWithDGS(mentorXP) + " Officer XP, " + Misc.getWithDGS(bonusXP) + " Fleet Bonus XP, and +5% Camaraderie (7-day cooldown).");
+                String xpTag = canGainXP ? " (+" + Misc.getWithDGS(mentorXP) + " XP)" : " (+5% Camaraderie)";
+                String xpDesc = Misc.isMercenary(officer)
+                        ? "Mercenary officer: no Officer XP. Grants " + Misc.getWithDGS(bonusXP) + " Fleet Bonus XP and +5% Camaraderie (7-day cooldown)."
+                        : canGainXP
+                            ? "Grants " + Misc.getWithDGS(mentorXP) + " Officer XP, " + Misc.getWithDGS(bonusXP) + " Fleet Bonus XP, and +5% Camaraderie (7-day cooldown)."
+                            : "Officer at max level: no Officer XP. Grants " + Misc.getWithDGS(bonusXP) + " Fleet Bonus XP and +5% Camaraderie (7-day cooldown).";
+                options.addOption("Exchange war stories & mentor " + officer.getNameString() + xpTag, mentorOptId);
+                options.setTooltip(mentorOptId, "Review combat telemetry with " + officer.getNameString() + ". " + xpDesc);
             } else {
                 options.addOption("Exchange war stories & mentor " + officer.getNameString() + " [" + String.format("%.1f", daysRem) + "d cooldown]", mentorOptId);
                 options.setEnabled(mentorOptId, false);
@@ -164,10 +166,12 @@ public class OS_PickRandomOfficer extends BaseCommandPlugin {
 
             int respecCost = OS_OfficerFriendship.getRespecCreditCost(officer);
             options.addOption("Hold a Wardroom Tactical Debrief with " + officer.getNameString(), "orbiting_spoon_mentor_menu");
-            options.setTooltip("orbiting_spoon_mentor_menu", "Unlearn an unwanted combat skill at 50%+ Camaraderie (1 Story Point & " + Misc.getDGSCredits(respecCost) + " credits; 50% credit discount at 75% Loyal Confidant).");
+            options.setTooltip("orbiting_spoon_mentor_menu", "Unlearn an unwanted combat skill at 50%+ Camaraderie (1 Story Point & " + Misc.getDGSCredits(respecCost) + "; 50% credit discount at 75% Loyal Confidant).");
 
-            options.addOption("Ask " + officer.getNameString() + " for station tactical assessment", "orbiting_spoon_chat_officer_port");
-            options.setTooltip("orbiting_spoon_chat_officer_port", "Get " + officer.getNameString() + "'s assessment of station defenses (+5% Camaraderie once per week).");
+            options.addOption("Ask " + officer.getNameString() + " for station tactical assessment" + (portOnCd ? " (chat cooldown)" : ""), "orbiting_spoon_chat_officer_port");
+            options.setTooltip("orbiting_spoon_chat_officer_port", portOnCd
+                    ? "Get " + officer.getNameString() + "'s assessment of station defenses (Camaraderie bonus on 7-day cooldown)."
+                    : "Get " + officer.getNameString() + "'s assessment of station defenses (+5% Camaraderie once per week).");
 
             if (humanOfficerCount > 1) {
                 options.addOption("Turn to speak with another officer at the table...", "orbiting_spoon_switch_officer_menu");
@@ -232,18 +236,17 @@ public class OS_PickRandomOfficer extends BaseCommandPlugin {
             dialog.getTextPanel().addParagraph("Select an officer to dine with, mentor, or retrain:", Misc.getHighlightColor());
             dialog.getTextPanel().setFontInsignia();
 
-            for (int i = 0; i < humanOfficers.size(); i++) {
-                PersonAPI p = humanOfficers.get(i);
+            for (PersonAPI p : humanOfficers) {
                 int fs = OS_OfficerFriendship.getFriendship(p);
                 String tier = OS_OfficerFriendship.getTierName(fs);
-                int lvl = p.getStats().getLevel();
+                String lvlLabel = OS_OfficerMentoring.formatOfficerLevel(p);
                 boolean onLeave = OS_OfficerFriendship.isOfficerOnLeave(p);
                 String dutyTag = onLeave ? " [On Leave]" : " [Active]";
-                String optId = OPT_SWITCH_PREFIX + i;
-                options.addOption("Speak with " + p.getNameString() + dutyTag + " (Lvl " + lvl + ", " + fs + "% " + tier + ")", optId);
+                String optId = OPT_SWITCH_PREFIX + p.getId();
+                options.addOption("Speak with " + p.getNameString() + dutyTag + " (" + lvlLabel + ", " + fs + "% " + tier + ")", optId);
                 options.setTooltip(
                     optId,
-                    "Duty Status: " + (onLeave ? "Inactive / On Leave (+5% dining Camaraderie & reduced retraining strain)" : "Active Bridge Duty") +
+                    "Duty Status: " + (onLeave ? "Inactive / On Leave (+5% dining Camaraderie on non-disliked meals & 5% less retraining strain)" : "Active Bridge Duty") +
                     "\nPersonality: " + (p.getPersonalityAPI() != null ? p.getPersonalityAPI().getDisplayName() : "Steady") +
                     "\nCamaraderie: " + fs + "% (" + tier + ")" +
                     "\nStatus: " + OS_OfficerFriendship.getFriendshipPerkSummary(p)
@@ -256,37 +259,48 @@ public class OS_PickRandomOfficer extends BaseCommandPlugin {
         }
 
         if ("switch_to_selected".equals(command) || "switch_to_index".equals(command) || "switch_to".equals(command)) {
-            String targetIndexStr = null;
+            String targetIdStr = null;
             if ("switch_to_selected".equals(command)) {
                 if (memoryMap != null && memoryMap.get(MemKeys.LOCAL) != null) {
                     String opt = memoryMap.get(MemKeys.LOCAL).getString("$option");
                     if (opt != null && opt.startsWith(OPT_SWITCH_PREFIX)) {
-                        targetIndexStr = opt.substring(OPT_SWITCH_PREFIX.length());
+                        targetIdStr = opt.substring(OPT_SWITCH_PREFIX.length());
                     }
                 }
             } else if (params.size() > 1) {
-                targetIndexStr = params.get(1).getString(memoryMap);
+                targetIdStr = params.get(1).getString(memoryMap);
             }
-            if (targetIndexStr != null && sectorMem != null) {
-                if ("crew".equals(targetIndexStr) || "-1".equals(targetIndexStr)) {
+            if (targetIdStr != null && sectorMem != null) {
+                if ("crew".equals(targetIdStr) || "-1".equals(targetIdStr)) {
                     sectorMem.set(KEY_ACTIVE_OFFICER_ID, "crew");
                     dialog.getTextPanel().addParagraph(
                         "You step away from the wardroom table to pull up a stool in the general mess hall with the deck crew.",
                         Misc.getTextColor()
                     );
                 } else {
-                    try {
-                        int idx = Integer.parseInt(targetIndexStr);
-                        if (idx >= 0 && idx < humanOfficers.size()) {
-                            PersonAPI switched = humanOfficers.get(idx);
-                            sectorMem.set(KEY_ACTIVE_OFFICER_ID, switched.getId());
-                            dialog.getTextPanel().addParagraph(
-                                "You turn your attention across the table to " + switched.getNameString() + ".",
-                                Misc.getTextColor()
-                            );
-                            dialog.getTextPanel().highlightInLastPara(Misc.getHighlightColor(), switched.getNameString());
+                    PersonAPI switched = null;
+                    for (PersonAPI p : humanOfficers) {
+                        if (targetIdStr.equals(p.getId())) {
+                            switched = p;
+                            break;
                         }
-                    } catch (Exception ignored) {}
+                    }
+                    if (switched == null) {
+                        try {
+                            int idx = Integer.parseInt(targetIdStr);
+                            if (idx >= 0 && idx < humanOfficers.size()) {
+                                switched = humanOfficers.get(idx);
+                            }
+                        } catch (NumberFormatException ignored) {}
+                    }
+                    if (switched != null) {
+                        sectorMem.set(KEY_ACTIVE_OFFICER_ID, switched.getId());
+                        dialog.getTextPanel().addParagraph(
+                            "You turn your attention across the table to " + switched.getNameString() + ".",
+                            Misc.getTextColor()
+                        );
+                        dialog.getTextPanel().highlightInLastPara(Misc.getHighlightColor(), switched.getNameString());
+                    }
                 }
             }
             command = "start";
@@ -298,6 +312,26 @@ public class OS_PickRandomOfficer extends BaseCommandPlugin {
                 dialog.getVisualPanel().showPersonInfo(officer, true);
             } else {
                 dialog.getVisualPanel().fadeVisualOut();
+            }
+            if (memoryMap != null && memoryMap.get(MemKeys.LOCAL) != null) {
+                MemoryAPI local = memoryMap.get(MemKeys.LOCAL);
+                if (officer != null) {
+                    local.set("$os_hasOfficer", true, 0);
+                    local.set("$os_officerName", officer.getNameString(), 0);
+                    local.set("$os_officerPersonality", OS_OfficerFriendship.getPersonalityId(officer), 0);
+                    local.set("$os_officerLevel", Math.max(1, officer.getStats().getLevel()), 0);
+                    local.set(KEY_ACTIVE_OFFICER_ID, officer.getId(), 0);
+                    local.set("$os_officerFriendship", OS_OfficerFriendship.getFriendship(officer), 0);
+                    local.set("$os_officerTier", OS_OfficerFriendship.getTierName(OS_OfficerFriendship.getFriendship(officer)), 0);
+                } else {
+                    local.set("$os_hasOfficer", false, 0);
+                    local.set("$os_officerName", "", 0);
+                    local.set("$os_officerPersonality", "steady", 0);
+                    local.set("$os_officerLevel", 1, 0);
+                    local.set(KEY_ACTIVE_OFFICER_ID, "crew", 0);
+                    local.unset("$os_officerFriendship");
+                    local.unset("$os_officerTier");
+                }
             }
             String factionId = getFactionId(dialog, memoryMap);
             populateMainMenu(dialog, officer, humanOfficerCount, factionId);
@@ -330,6 +364,10 @@ public class OS_PickRandomOfficer extends BaseCommandPlugin {
             hasOfficer = true;
         }
 
+        if (humanOfficers.isEmpty() && sectorMem != null && !"crew".equals(savedOfficerId)) {
+            sectorMem.unset(KEY_ACTIVE_OFFICER_ID);
+        }
+
         String officerName = "";
         String officerPersonality = "steady";
         int officerLevel = 1;
@@ -338,9 +376,7 @@ public class OS_PickRandomOfficer extends BaseCommandPlugin {
             dialog.getVisualPanel().fadeVisualOut();
         } else {
             officerName = chosenPerson.getNameString();
-            if (chosenPerson.getPersonalityAPI() != null) {
-                officerPersonality = chosenPerson.getPersonalityAPI().getId();
-            }
+            officerPersonality = OS_OfficerFriendship.getPersonalityId(chosenPerson);
             officerLevel = Math.max(1, chosenPerson.getStats().getLevel());
             dialog.getVisualPanel().showPersonInfo(chosenPerson, true);
         }

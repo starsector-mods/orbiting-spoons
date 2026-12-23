@@ -31,7 +31,7 @@ public class OS_OfficerFriendship {
 
     public static boolean isSurvivalMode() {
         try {
-            return com.fs.starfarer.api.Global.getSector() != null && com.fs.starfarer.api.Global.getSector().isExtMode();
+            return Misc.isExtended();
         } catch (Throwable ignored) {
             return false;
         }
@@ -71,15 +71,16 @@ public class OS_OfficerFriendship {
         if (person == null) return 0;
         int current = getFriendship(person);
         int next = Math.max(0, Math.min(100, current + delta));
+        int appliedDelta = next - current;
         setFriendship(person, next);
 
-        if (dialog != null && dialog.getTextPanel() != null && delta != 0) {
+        if (dialog != null && dialog.getTextPanel() != null && appliedDelta != 0) {
             String tierOld = getTierName(current);
             String tierNew = getTierName(next);
 
             dialog.getTextPanel().setFontSmallInsignia();
-            if (delta > 0) {
-                String deltaStr = "+" + delta;
+            if (appliedDelta > 0) {
+                String deltaStr = "+" + appliedDelta;
                 if (!tierOld.equals(tierNew)) {
                     dialog.getTextPanel().addParagraph(
                         person.getNameString() + "'s camaraderie increased by " + deltaStr + "%! Reached " + tierNew + " (" + next + "%).",
@@ -94,7 +95,7 @@ public class OS_OfficerFriendship {
                     dialog.getTextPanel().highlightInLastPara(Misc.getHighlightColor(), deltaStr + "%", next + "%");
                 }
             } else {
-                String deltaStr = String.valueOf(delta);
+                String deltaStr = String.valueOf(appliedDelta);
                 if (!tierOld.equals(tierNew)) {
                     dialog.getTextPanel().addParagraph(
                         person.getNameString() + "'s camaraderie decreased by " + deltaStr + "%! Dropped to " + tierNew + " (" + next + "%).",
@@ -104,6 +105,11 @@ public class OS_OfficerFriendship {
                     if (current >= THRESHOLD_RETRAIN && next < THRESHOLD_RETRAIN) {
                         dialog.getTextPanel().addParagraph(
                             "Warning: Camaraderie has fallen below Trusted Comrade. Tactical doctrine retraining is locked until trust is restored.",
+                            Misc.getNegativeHighlightColor()
+                        );
+                    } else if (current >= THRESHOLD_LOYAL && next < THRESHOLD_LOYAL) {
+                        dialog.getTextPanel().addParagraph(
+                            "Warning: Camaraderie has fallen below Loyal Confidant. The 50% retraining credit discount and +2d Shore Leave synergy are lost until trust is restored.",
                             Misc.getNegativeHighlightColor()
                         );
                     }
@@ -157,10 +163,10 @@ public class OS_OfficerFriendship {
         return 1.00f;
     }
 
-    /** Grants +2 days Shore Leave duration when dining with a Loyal Confidant or on a liked dish. */
-    public static float getShoreLeaveBonusDays(PersonAPI officer, String factionId) {
+    /** Grants +2 days Shore Leave duration when dining with a Loyal Confidant or on a base-liked dish. */
+    public static float getShoreLeaveBonusDays(PersonAPI officer, String rawFactionId) {
         if (officer == null) return 0f;
-        if (isLoyal(officer) || getMealCamaraderieDelta(officer, factionId) >= 15) {
+        if (isLoyal(officer) || getBaseMealCamaraderieDelta(officer, rawFactionId) >= 15) {
             return SHORE_LEAVE_SYNERGY_DAYS;
         }
         return 0f;
@@ -171,9 +177,9 @@ public class OS_OfficerFriendship {
         int baseCost = isSurvivalMode() ? SURVIVAL_BASE_RESPEC_CREDITS : BASE_RESPEC_CREDITS;
         int loyalCost = isSurvivalMode() ? SURVIVAL_LOYAL_RESPEC_CREDITS : LOYAL_RESPEC_CREDITS;
         if (fs >= THRESHOLD_LOYAL) {
-            return "Loyal Confidant: 50% off Skill Respec (" + Misc.getDGSCredits(loyalCost) + " cr), +50% Mentoring & Bonus XP, +2d Shore Leave";
+            return "Loyal Confidant: 50% off Skill Respec (" + Misc.getDGSCredits(loyalCost) + "), +50% Mentoring & Bonus XP, +2d Shore Leave";
         } else if (fs >= THRESHOLD_RETRAIN) {
-            return "Trusted Comrade: Skill Respec unlocked (" + Misc.getDGSCredits(baseCost) + " cr), +25% Mentoring & Bonus XP";
+            return "Trusted Comrade: Skill Respec unlocked (" + Misc.getDGSCredits(baseCost) + "), +25% Mentoring & Bonus XP";
         } else if (fs >= 25) {
             return "Favorable Colleague: +10% Mentoring & Bonus XP (50% unlocks Skill Respec)";
         } else {
@@ -186,103 +192,105 @@ public class OS_OfficerFriendship {
         return person.getPersonalityAPI().getId().toLowerCase().trim();
     }
 
-    public static int getMealCamaraderieDelta(PersonAPI officer, String factionId) {
+    private static boolean isNativeFaction(PersonAPI officer, String rawFactionId) {
+        if (officer == null || officer.getFaction() == null || rawFactionId == null) return false;
+        String officerFaction = officer.getFaction().getId().toLowerCase().trim();
+        String marketFaction = rawFactionId.toLowerCase().trim();
+        if ("player_npc".equals(marketFaction)) marketFaction = "player";
+        if ("player_npc".equals(officerFaction)) officerFaction = "player";
+        return officerFaction.equals(marketFaction);
+    }
+
+    /** Base personality affinity delta before native heritage and On Leave bonuses. */
+    public static int getBaseMealCamaraderieDelta(PersonAPI officer, String rawFactionId) {
         if (officer == null) return 10;
         String p = getPersonalityId(officer);
-        String f = data.campaign.buffs.OS_ShoreLeaveBuff.normalizeFactionKey(factionId);
-
-        boolean isNative = officer.getFaction() != null && officer.getFaction().getId().equalsIgnoreCase(f);
-        int nativeBonus = isNative ? 5 : 0;
-        int onLeaveBonus = isOfficerOnLeave(officer) ? 5 : 0;
+        String f = data.campaign.buffs.OS_ShoreLeaveBuff.normalizeFactionKey(rawFactionId);
 
         if ("lobster_feast".equals(f)) {
-            return (("cautious".equals(p) || "timid".equals(p)) ? 20 : 25) + onLeaveBonus;
+            return ("cautious".equals(p) || "timid".equals(p)) ? 20 : 25;
         }
         if ("luxury_feast".equals(f)) {
-            return (("cautious".equals(p) || "timid".equals(p) || "steady".equals(p)) ? 20 : 15) + onLeaveBonus;
+            return ("cautious".equals(p) || "timid".equals(p) || "steady".equals(p)) ? 20 : 15;
         }
         if ("famine_stew".equals(f)) {
-            return (("timid".equals(p) || "steady".equals(p)) ? 15 : 10) + onLeaveBonus;
+            return ("timid".equals(p) || "steady".equals(p)) ? 15 : 10;
         }
 
-        int baseDelta;
         switch (p) {
             case "reckless":
-                if ("pirates".equals(f) || "independent".equals(f) || "sindrian_diktat".equals(f)) {
-                    baseDelta = 15 + nativeBonus;
-                } else if ("tritachyon".equals(f) || "luddic_path".equals(f) || "persean".equals(f)) {
-                    baseDelta = isNative ? 0 : -5;
-                } else {
-                    baseDelta = 10 + nativeBonus;
-                }
-                break;
+                if ("pirates".equals(f) || "independent".equals(f) || "sindrian_diktat".equals(f)) return 15;
+                if ("tritachyon".equals(f) || "luddic_path".equals(f) || "persean".equals(f)) return -5;
+                return 10;
 
             case "timid":
-                if ("luddic_church".equals(f) || "independent".equals(f)) {
-                    baseDelta = 15 + nativeBonus;
-                } else if ("pirates".equals(f) || "luddic_path".equals(f) || "sindrian_diktat".equals(f)) {
-                    baseDelta = isNative ? 0 : -5;
-                } else {
-                    baseDelta = 10 + nativeBonus;
-                }
-                break;
+                if ("luddic_church".equals(f) || "independent".equals(f)) return 15;
+                if ("pirates".equals(f) || "luddic_path".equals(f) || "sindrian_diktat".equals(f)) return -5;
+                return 10;
 
             case "aggressive":
-                if ("hegemony".equals(f) || "sindrian_diktat".equals(f) || "pirates".equals(f)) {
-                    baseDelta = 15 + nativeBonus;
-                } else if ("luddic_path".equals(f) || "tritachyon".equals(f) || "luddic_church".equals(f)) {
-                    baseDelta = isNative ? 0 : -5;
-                } else {
-                    baseDelta = 10 + nativeBonus;
-                }
-                break;
+                if ("hegemony".equals(f) || "sindrian_diktat".equals(f) || "pirates".equals(f)) return 15;
+                if ("luddic_path".equals(f) || "tritachyon".equals(f) || "luddic_church".equals(f)) return -5;
+                return 10;
 
             case "cautious":
-                if ("tritachyon".equals(f) || "persean".equals(f) || "hegemony".equals(f)) {
-                    baseDelta = 15 + nativeBonus;
-                } else if ("pirates".equals(f) || "independent".equals(f) || "luddic_path".equals(f)) {
-                    baseDelta = isNative ? 0 : -5;
-                } else {
-                    baseDelta = 10 + nativeBonus;
-                }
-                break;
+                if ("tritachyon".equals(f) || "persean".equals(f) || "hegemony".equals(f)) return 15;
+                if ("pirates".equals(f) || "independent".equals(f) || "luddic_path".equals(f)) return -5;
+                return 10;
 
             case "steady":
             default:
-                if ("independent".equals(f) || "hegemony".equals(f) || isNative) {
-                    baseDelta = 15 + nativeBonus;
-                } else if ("luddic_path".equals(f) || "tritachyon".equals(f)) {
-                    baseDelta = isNative ? 0 : -5;
-                } else {
-                    baseDelta = 10 + nativeBonus;
-                }
-                break;
+                if ("luddic_path".equals(f) || "tritachyon".equals(f)) return -5;
+                if ("independent".equals(f) || "hegemony".equals(f)) return 15;
+                return 10;
         }
-        return baseDelta >= 0 ? (baseDelta + onLeaveBonus) : baseDelta;
     }
 
-    public static String getOfficerFoodPreferenceHint(PersonAPI officer, String factionId) {
+    public static int getMealCamaraderieDelta(PersonAPI officer, String rawFactionId) {
+        if (officer == null) return 10;
+        String f = data.campaign.buffs.OS_ShoreLeaveBuff.normalizeFactionKey(rawFactionId);
+        int onLeaveBonus = isOfficerOnLeave(officer) ? 5 : 0;
+
+        if ("lobster_feast".equals(f) || "luxury_feast".equals(f) || "famine_stew".equals(f)) {
+            return getBaseMealCamaraderieDelta(officer, rawFactionId) + onLeaveBonus;
+        }
+
+        boolean isNative = isNativeFaction(officer, rawFactionId);
+        int baseAffinity = getBaseMealCamaraderieDelta(officer, rawFactionId);
+
+        if (baseAffinity < 0) {
+            return isNative ? 0 : baseAffinity;
+        }
+
+        int nativeBonus = isNative ? 5 : 0;
+        return baseAffinity + nativeBonus + onLeaveBonus;
+    }
+
+    public static String getOfficerFoodPreferenceHint(PersonAPI officer, String rawFactionId) {
         if (officer == null) return "";
         String p = getPersonalityId(officer);
-        String f = data.campaign.buffs.OS_ShoreLeaveBuff.normalizeFactionKey(factionId);
-        int delta = getMealCamaraderieDelta(officer, f);
-        boolean isNative = officer.getFaction() != null && officer.getFaction().getId().equalsIgnoreCase(f);
+        String f = data.campaign.buffs.OS_ShoreLeaveBuff.normalizeFactionKey(rawFactionId);
+        int baseDelta = getBaseMealCamaraderieDelta(officer, rawFactionId);
+        int delta = getMealCamaraderieDelta(officer, rawFactionId);
+        boolean isNative = isNativeFaction(officer, rawFactionId);
+        boolean onLeave = isOfficerOnLeave(officer);
 
+        String leaveNote = (onLeave && delta >= 0 && !(baseDelta < 0 && !isNative)) ? " (+5% On Leave bonus)" : "";
         if ("lobster_feast".equals(f)) {
-            return "[Banquet | +" + delta + "% Camaraderie] Fresh Volturnian catch prized across the wardroom.";
+            return "[Banquet | +" + delta + "% Camaraderie] Fresh Volturnian catch prized across the wardroom." + leaveNote;
         }
         if ("luxury_feast".equals(f)) {
-            return "[Banquet | +" + delta + "% Camaraderie] Pre-Collapse vintage that builds deep wardroom trust.";
+            return "[Banquet | +" + delta + "% Camaraderie] Pre-Collapse vintage that builds deep wardroom trust." + leaveNote;
         }
         if ("famine_stew".equals(f)) {
-            return "[Relief | +" + delta + "% Camaraderie] Feeding starving dockers earns strong officer respect.";
+            return "[Relief | +" + delta + "% Camaraderie] Feeding starving dockers earns strong officer respect." + leaveNote;
         }
 
         String tag;
-        if (delta >= 15) {
+        if (baseDelta >= 15) {
             tag = "[Liked | +" + delta + "% Camaraderie]";
-        } else if (delta < 0) {
-            tag = "[Disliked | " + delta + "% Camaraderie]";
+        } else if (baseDelta < 0) {
+            tag = isNative ? "[Neutral | " + (delta >= 0 ? "+" : "") + delta + "% Camaraderie]" : "[Disliked | " + delta + "% Camaraderie]";
         } else {
             tag = "[Neutral | +" + delta + "% Camaraderie]";
         }
@@ -290,35 +298,36 @@ public class OS_OfficerFriendship {
         String reason;
         switch (p) {
             case "reckless":
-                reason = delta >= 15 ? "Enjoys heavy heat, charred meat, and strong spirits."
-                       : delta < 0 ? "Dislikes sterile synth-gel, bland broth, and fussy finger food."
+                reason = baseDelta >= 15 ? "Enjoys heavy heat, charred meat, and strong spirits."
+                       : baseDelta < 0 ? "Dislikes sterile synth-gel, bland broth, and fussy finger food."
                        : "Takes any hot plate before the next burn.";
                 break;
             case "timid":
-                reason = delta >= 15 ? "Prefers warm hearth food and a quiet booth away from alarms."
-                       : delta < 0 ? "Wary of dive grease, blistering spices, and harsh rations."
+                reason = baseDelta >= 15 ? "Prefers warm hearth food and a quiet booth away from alarms."
+                       : baseDelta < 0 ? "Wary of dive grease, blistering spices, and harsh rations."
                        : "Appreciates a quiet, uninterrupted meal.";
                 break;
             case "aggressive":
-                reason = delta >= 15 ? "Wants dense protein and sharp spice to fuel the next sortie."
-                       : delta < 0 ? "Has no patience for watery broth, synth-gel, or sweet pastry."
+                reason = baseDelta >= 15 ? "Wants dense protein and sharp spice to fuel the next sortie."
+                       : baseDelta < 0 ? "Has no patience for watery broth, synth-gel, or sweet pastry."
                        : "Treats standard fare as functional fuel.";
                 break;
             case "cautious":
-                reason = delta >= 15 ? "Prefers sealed rations, clean prep, and predictable nutrition."
-                       : delta < 0 ? "Distrusts uninspected grease and unfiltered water."
+                reason = baseDelta >= 15 ? "Prefers sealed rations, clean prep, and predictable nutrition."
+                       : baseDelta < 0 ? "Distrusts uninspected grease and unfiltered water."
                        : "Accepts reliable standard fare.";
                 break;
             case "steady":
             default:
-                reason = delta >= 15 ? "Values honest naval staples and familiar regional cooking."
-                       : delta < 0 ? "Skeptical of synthetic cubes and punitive starvation broth."
+                reason = baseDelta >= 15 ? "Values honest naval staples and familiar regional cooking."
+                       : baseDelta < 0 ? "Skeptical of synthetic cubes and punitive starvation broth."
                        : "Appreciates breaking bread together over a hot plate.";
                 break;
         }
 
-        String nativeNote = isNative ? " (+5% Native heritage bonus)" : "";
-        return tag + " " + reason + nativeNote;
+        String nativeNote = isNative ? (baseDelta < 0 ? " (Native heritage offsets dislike)" : " (+5% Native heritage bonus)") : "";
+        String onLeaveTag = (onLeave && baseDelta >= 0) ? " (+5% On Leave bonus)" : "";
+        return tag + " " + reason + nativeNote + onLeaveTag;
     }
 
     public static String getMealReactionText(PersonAPI officer, String factionId) {
@@ -430,7 +439,7 @@ public class OS_OfficerFriendship {
                     return name + " leans back with a quiet nod. \"Honest spacer fare, Captain. Stew, hot bread, and black coffee—what opened the hyper-lanes.\"";
                 } else if ("hegemony".equals(f)) {
                     return name + " nods calmly over the ration tin. \"Dependable naval commissary fare. The crew knows what to expect.\"";
-                } else if (officer.getFaction() != null && officer.getFaction().getId().equalsIgnoreCase(f)) {
+                } else if (isNativeFaction(officer, factionId)) {
                     return name + " pauses with a faint smile as the aroma rises. \"Taste of home, Captain. Means a lot after cycles in the dark.\"";
                 }
                 return name + " clears their plate with quiet gravity. \"Good hot food, Captain. Ready when you are.\"";

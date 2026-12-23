@@ -17,7 +17,6 @@ import com.fs.starfarer.api.campaign.rules.MemoryAPI;
 import com.fs.starfarer.api.characters.PersonAPI;
 import com.fs.starfarer.api.impl.campaign.CoreReputationPlugin;
 import com.fs.starfarer.api.impl.campaign.ids.Commodities;
-import com.fs.starfarer.api.impl.campaign.ids.Conditions;
 import com.fs.starfarer.api.impl.campaign.rulecmd.AddRemoveCommodity;
 import com.fs.starfarer.api.ui.Alignment;
 import com.fs.starfarer.api.ui.ButtonAPI;
@@ -61,13 +60,13 @@ public class OS_CustomFoodDialogDelegate extends BaseCustomDialogDelegate {
 
     private final InteractionDialogAPI dialog;
     private final Map<String, MemoryAPI> memoryMap;
-    private CustomDialogDelegate.CustomDialogCallback callback;
     private final Map<String, MealOption> mealOptions = new LinkedHashMap<>();
     private final Map<String, ButtonAPI> radioButtons = new LinkedHashMap<>();
     private String selectedMealId = null;
     private boolean orderExecuted = false;
 
     private PersonAPI officer;
+    private String rawFactionId;
     private String factionId;
     private boolean isWardroom;
 
@@ -79,7 +78,8 @@ public class OS_CustomFoodDialogDelegate extends BaseCustomDialogDelegate {
         if (this.officer == null) {
             this.officer = OS_PickRandomOfficer.getActiveOfficerFromMemory(memoryMap);
         }
-        this.factionId = OS_ShoreLeaveBuff.normalizeFactionKey(OS_PickRandomOfficer.getFactionId(dialog, memoryMap));
+        this.rawFactionId = OS_PickRandomOfficer.getFactionId(dialog, memoryMap);
+        this.factionId = OS_ShoreLeaveBuff.normalizeFactionKey(this.rawFactionId);
         this.isWardroom = (this.officer != null);
 
         initMealOptions();
@@ -102,23 +102,19 @@ public class OS_CustomFoodDialogDelegate extends BaseCustomDialogDelegate {
 
         int banquetQty = calculateBanquetCommodityCost(crewCount);
 
-        FactionAPI faction = Global.getSector().getFaction(factionId);
-        MarketAPI market = dialog.getInteractionTarget() != null ? dialog.getInteractionTarget().getMarket() : null;
-
-        boolean hasFoodShortage = false;
-        if (market != null) {
-            if (market.hasCondition(Conditions.EVENT_FOOD_SHORTAGE)) {
-                hasFoodShortage = true;
-            } else if (market.getCommodityData(Commodities.FOOD) != null && market.getCommodityData(Commodities.FOOD).getDeficitQuantity() > 0) {
-                hasFoodShortage = true;
-            }
+        FactionAPI faction = Global.getSector() != null ? Global.getSector().getFaction(rawFactionId) : null;
+        if (faction == null && Global.getSector() != null) {
+            faction = Global.getSector().getFaction(factionId);
         }
-        int scarcityMult = hasFoodShortage ? 2 : 1;
+        MarketAPI market = (dialog != null && dialog.getInteractionTarget() != null) ? dialog.getInteractionTarget().getMarket() : null;
+
+        boolean hasFoodShortage = OS_ShoreLeaveBuff.hasFoodShortage(market);
+        int survivalCateringCost = OS_ShoreLeaveBuff.getSurvivalCateringCost();
 
         // 1. Regional Specialty (Single source of truth from OS_ShoreLeaveBuff)
         String regionalMealName = OS_ShoreLeaveBuff.getMealName(factionId);
-        int finalRegionalPrice = OS_ShoreLeaveBuff.getMealPrice(factionId) * scarcityMult;
-        float regionalBonusDays = OS_OfficerFriendship.getShoreLeaveBonusDays(officer, factionId);
+        int finalRegionalPrice = OS_ShoreLeaveBuff.getRegionalMealPrice(factionId, market, survivalCateringCost);
+        float regionalBonusDays = OS_OfficerFriendship.getShoreLeaveBonusDays(officer, rawFactionId);
         float regionalDuration = OS_ShoreLeaveBuff.getBaseDuration(factionId) + regionalBonusDays;
 
         MealOption regional = new MealOption();
@@ -140,12 +136,15 @@ public class OS_CustomFoodDialogDelegate extends BaseCustomDialogDelegate {
         }
         regional.iconSprite = crest;
         regional.description = getRegionalDescription(factionId, isWardroom);
+        if (survivalCateringCost > 0) {
+            regional.description += String.format(" The price includes %,d credits for crew catering in Survival mode.", survivalCateringCost);
+        }
         regional.perkSummary = OS_ShoreLeaveBuff.getMealPerkSummary(factionId);
         regional.durationDays = regionalDuration;
         regional.durationNote = (int) regionalDuration + " days" + (regionalBonusDays > 0 ? " (includes +" + (int) regionalBonusDays + "d officer synergy)" : "");
 
         if (officer != null) {
-            regional.officerOpinion = officer.getNameString() + "'s Palate: " + OS_OfficerFriendship.getOfficerFoodPreferenceHint(officer, factionId);
+            regional.officerOpinion = officer.getNameString() + "'s Palate: " + OS_OfficerFriendship.getOfficerFoodPreferenceHint(officer, rawFactionId);
         } else {
             regional.officerOpinion = "Bulk galley preparation for off-duty watchstanders (No seated officer for Camaraderie/Mentoring XP).";
         }
@@ -169,7 +168,7 @@ public class OS_CustomFoodDialogDelegate extends BaseCustomDialogDelegate {
         lobster.commodityCost = banquetQty;
         lobster.costString = banquetQty + "x Volturnian Lobster (Holds: " + lobsterInCargo + ")";
 
-        CommoditySpecAPI lobSpec = Global.getSettings().getCommoditySpec(Commodities.LOBSTER);
+        CommoditySpecAPI lobSpec = Global.getSettings() != null ? Global.getSettings().getCommoditySpec(Commodities.LOBSTER) : null;
         lobster.iconSprite = (lobSpec != null) ? lobSpec.getIconName() : "graphics/commodities/lobster.png";
 
         lobster.description = "Live blue-shell Volturnian lobster pulled from cryo-holds and butter-poached with garlic and sea salt. Scaled to feed your fleet (" + banquetQty + " unit" + (banquetQty == 1 ? "" : "s") + ").";
@@ -200,7 +199,7 @@ public class OS_CustomFoodDialogDelegate extends BaseCustomDialogDelegate {
         luxury.commodityCost = banquetQty;
         luxury.costString = banquetQty + "x Luxury Goods (Holds: " + luxuryInCargo + ")";
 
-        CommoditySpecAPI luxSpec = Global.getSettings().getCommoditySpec(Commodities.LUXURY_GOODS);
+        CommoditySpecAPI luxSpec = Global.getSettings() != null ? Global.getSettings().getCommoditySpec(Commodities.LUXURY_GOODS) : null;
         luxury.iconSprite = (luxSpec != null) ? luxSpec.getIconName() : "graphics/commodities/luxury_goods.png";
 
         luxury.description = "Air-locked canisters of pre-Collapse vintages, cured game, and heritage spices unsealed for the table. Scaled to fleet crew (" + banquetQty + " unit" + (banquetQty == 1 ? "" : "s") + ").";
@@ -235,11 +234,16 @@ public class OS_CustomFoodDialogDelegate extends BaseCustomDialogDelegate {
             famine.commodityCost = 10;
             famine.costString = "10x Food (Holds: " + foodInCargo + ")";
 
-            CommoditySpecAPI foodSpec = Global.getSettings().getCommoditySpec(Commodities.FOOD);
+            CommoditySpecAPI foodSpec = Global.getSettings() != null ? Global.getSettings().getCommoditySpec(Commodities.FOOD) : null;
             famine.iconSprite = (foodSpec != null) ? foodSpec.getIconName() : "graphics/commodities/food.png";
 
+            boolean isPlayerMarket = market != null && market.getFaction() != null && market.getFaction().isPlayerFaction();
             String factionName = (market != null && market.getFaction() != null) ? market.getFaction().getDisplayName() : "the station";
-            famine.description = "Roll 10 pallets of staple grain from your hold into the cantina's depleted pantry. Grants +5 Reputation with " + factionName + " (30-day cooldown per market).";
+            if (isPlayerMarket) {
+                famine.description = "Roll 10 pallets of staple grain from your hold into your colony's depleted pantry to feed the dockworkers (30-day cooldown per market; no reputation gain on player-owned markets).";
+            } else {
+                famine.description = "Roll 10 pallets of staple grain from your hold into the cantina's depleted pantry. Grants +5 Reputation with " + factionName + " (30-day cooldown per market).";
+            }
             famine.perkSummary = OS_ShoreLeaveBuff.getMealPerkSummary("famine_stew");
             famine.durationDays = famineDuration;
             famine.durationNote = (int) famineDuration + " days" + (famineBonusDays > 0 ? " (includes +" + (int) famineBonusDays + "d officer synergy)" : "");
@@ -262,7 +266,7 @@ public class OS_CustomFoodDialogDelegate extends BaseCustomDialogDelegate {
         }
 
         boolean isDigesting = OS_ShoreLeaveBuff.isDigesting();
-        selectedMealId = "meal_regional";
+        selectedMealId = null;
         if (!isDigesting) {
             for (MealOption opt : mealOptions.values()) {
                 if (opt.canAfford) {
@@ -317,7 +321,6 @@ public class OS_CustomFoodDialogDelegate extends BaseCustomDialogDelegate {
 
     @Override
     public void createCustomDialog(CustomPanelAPI panel, CustomDialogDelegate.CustomDialogCallback callback) {
-        this.callback = callback;
         radioButtons.clear();
 
         float width = panel.getPosition().getWidth();
@@ -344,7 +347,7 @@ public class OS_CustomFoodDialogDelegate extends BaseCustomDialogDelegate {
         if (officer != null) {
             int fs = OS_OfficerFriendship.getFriendship(officer);
             String tier = OS_OfficerFriendship.getTierName(fs);
-            diningPartyText = "Seated Companion: " + officer.getNameString() + " (Level " + officer.getStats().getLevel() + ", Camaraderie: " + fs + "% [" + tier + "])";
+            diningPartyText = "Seated Companion: " + officer.getNameString() + " (" + OS_OfficerMentoring.formatOfficerLevel(officer) + ", Camaraderie: " + fs + "% [" + tier + "])";
             highlightToken = officer.getNameString();
         } else {
             int crew = (playerFleet != null && playerFleet.getCargo() != null) ? (int) playerFleet.getCargo().getCrew() : 0;
@@ -373,7 +376,7 @@ public class OS_CustomFoodDialogDelegate extends BaseCustomDialogDelegate {
                 4f
             );
         } else if (OS_ShoreLeaveBuff.isBuffActive()) {
-            int buffDays = (int) Math.ceil(OS_ShoreLeaveBuff.getDaysRemaining());
+            String buffDays = String.format("%.1f", OS_ShoreLeaveBuff.getDaysRemaining());
             String activeMeal = OS_ShoreLeaveBuff.getMealName(OS_ShoreLeaveBuff.getActiveFaction());
             main.addPara(
                 "Active Shore Leave: " + activeMeal + " (" + buffDays + "d left). Placing a new order replaces the active regional prep buff.",
@@ -423,7 +426,7 @@ public class OS_CustomFoodDialogDelegate extends BaseCustomDialogDelegate {
                 true
             );
 
-            radioBtn.setChecked(opt.id.equals(selectedMealId));
+            radioBtn.setChecked(!isDigesting && opt.canAfford && opt.id.equals(selectedMealId));
 
             if (isDigesting) {
                 radioBtn.setEnabled(false);
@@ -516,7 +519,8 @@ public class OS_CustomFoodDialogDelegate extends BaseCustomDialogDelegate {
             public void buttonPressed(Object buttonId) {
                 if (buttonId instanceof String) {
                     String id = (String) buttonId;
-                    if (mealOptions.containsKey(id)) {
+                    MealOption opt = mealOptions.get(id);
+                    if (opt != null && opt.canAfford && !OS_ShoreLeaveBuff.isDigesting()) {
                         selectedMealId = id;
                         for (Map.Entry<String, ButtonAPI> entry : radioButtons.entrySet()) {
                             entry.getValue().setChecked(entry.getKey().equals(id));
@@ -566,8 +570,6 @@ public class OS_CustomFoodDialogDelegate extends BaseCustomDialogDelegate {
             }
         }
 
-        OS_ShoreLeaveBuff.applyBuff(dialog, opt.buffKey, opt.durationDays);
-
         String arrivalText;
         if ("lobster_feast".equals(opt.buffKey)) {
             arrivalText = "You load pressurized cryo-crates of live blue-shell lobster into the hopper of 'The Orbiting Spoon'. The ancient machine chimes with forgotten Domain culinary protocols, steaming butter-poached tails for your table.";
@@ -580,13 +582,18 @@ public class OS_CustomFoodDialogDelegate extends BaseCustomDialogDelegate {
         }
         dialog.getTextPanel().addParagraph(arrivalText, Misc.getTextColor());
 
-        // Seated officer camaraderie & friendship-scaled mentoring XP
-        if (officer != null) {
-            String reaction = OS_OfficerFriendship.getMealReactionText(officer, opt.buffKey);
+        OS_ShoreLeaveBuff.applyBuff(dialog, opt.buffKey, opt.durationDays);
+
+        // Seated officer camaraderie & friendship-scaled mentoring XP (re-verify fleet membership)
+        if (officer != null && OS_OfficerMentoring.getOfficerData(officer) != null) {
+            String factionKeyForOfficer = ("lobster_feast".equals(opt.buffKey) || "luxury_feast".equals(opt.buffKey) || "famine_stew".equals(opt.buffKey))
+                    ? opt.buffKey
+                    : rawFactionId;
+            String reaction = OS_OfficerFriendship.getMealReactionText(officer, factionKeyForOfficer);
             if (reaction != null && !reaction.isEmpty()) {
                 dialog.getTextPanel().addParagraph(reaction, Misc.getTextColor());
             }
-            int delta = OS_OfficerFriendship.getMealCamaraderieDelta(officer, opt.buffKey);
+            int delta = OS_OfficerFriendship.getMealCamaraderieDelta(officer, factionKeyForOfficer);
             OS_OfficerFriendship.addFriendship(officer, delta, dialog);
             OS_OfficerMentoring.awardDiningExperience(dialog, officer);
         }
@@ -606,7 +613,6 @@ public class OS_CustomFoodDialogDelegate extends BaseCustomDialogDelegate {
     private void cleanup() {
         radioButtons.clear();
         mealOptions.clear();
-        callback = null;
         officer = null;
     }
 }

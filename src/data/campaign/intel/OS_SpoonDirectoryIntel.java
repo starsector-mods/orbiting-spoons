@@ -29,6 +29,7 @@ import com.fs.starfarer.api.util.Misc;
 import data.campaign.OS_OfficerFriendship;
 import data.campaign.buffs.OS_ShoreLeaveBuff;
 import data.campaign.rulecmd.OS_IsVanillaFaction;
+import data.campaign.rulecmd.OS_OfficerMentoring;
 import data.campaign.rulecmd.OS_PickRandomOfficer;
 
 /**
@@ -158,13 +159,16 @@ public class OS_SpoonDirectoryIntel extends BaseIntelPlugin {
             b3.setHighlight("Recruit bridge officers");
             b3.setHighlightColors(Misc.getHighlightColor());
         } else {
+            PersonAPI loyalReady = null;
             PersonAPI retrainReady = null;
             PersonAPI closestOfficer = null;
             int closestDiff = 1000;
 
             for (PersonAPI officer : officers) {
                 int fs = OS_OfficerFriendship.getFriendship(officer);
-                if (fs >= OS_OfficerFriendship.THRESHOLD_RETRAIN) {
+                if (fs >= OS_OfficerFriendship.THRESHOLD_LOYAL) {
+                    if (loyalReady == null) loyalReady = officer;
+                } else if (fs >= OS_OfficerFriendship.THRESHOLD_RETRAIN) {
                     if (retrainReady == null) retrainReady = officer;
                 } else {
                     int diff = OS_OfficerFriendship.THRESHOLD_RETRAIN - fs;
@@ -175,12 +179,13 @@ public class OS_SpoonDirectoryIntel extends BaseIntelPlugin {
                 }
             }
 
-            if (retrainReady != null) {
-                int fs = OS_OfficerFriendship.getFriendship(retrainReady);
+            PersonAPI highlighted = loyalReady != null ? loyalReady : retrainReady;
+            if (highlighted != null) {
+                int fs = OS_OfficerFriendship.getFriendship(highlighted);
                 String tier = OS_OfficerFriendship.getTierName(fs);
-                String text = "Wardroom: " + retrainReady.getNameString() + " (" + tier + ") ready for skill retraining";
+                String text = "Wardroom: " + highlighted.getNameString() + " (" + tier + ") ready for skill retraining";
                 LabelAPI b3 = info.addPara(text, pad);
-                b3.setHighlight(retrainReady.getNameString(), tier, "ready for skill retraining");
+                b3.setHighlight(highlighted.getNameString(), tier, "ready for skill retraining");
                 b3.setHighlightColors(Misc.getHighlightColor(), Misc.getHighlightColor(), Misc.getPositiveHighlightColor());
             } else if (closestOfficer != null) {
                 int fs = OS_OfficerFriendship.getFriendship(closestOfficer);
@@ -210,9 +215,15 @@ public class OS_SpoonDirectoryIntel extends BaseIntelPlugin {
         info.setTextWidthOverride(0f);
     }
 
+    private static boolean isFullReviewButton(Object buttonId) {
+        if (!(buttonId instanceof String[])) return false;
+        String[] arr = (String[]) buttonId;
+        return arr.length >= 3 && "full_review".equals(arr[0]);
+    }
+
     @Override
     public boolean doesButtonHaveConfirmDialog(Object buttonId) {
-        if (buttonId instanceof String[] && ((String[]) buttonId)[0].equals("full_review")) return true;
+        if (isFullReviewButton(buttonId)) return true;
         if (TAB_REGISTRY.equals(buttonId) || TAB_REVIEWS.equals(buttonId) || TAB_REGULATIONS.equals(buttonId) || TAB_MORALE.equals(buttonId)) {
             return false;
         }
@@ -221,7 +232,7 @@ public class OS_SpoonDirectoryIntel extends BaseIntelPlugin {
 
     @Override
     public float getConfirmationPromptWidth(Object buttonId) {
-        if (buttonId instanceof String[] && ((String[]) buttonId)[0].equals("full_review")) {
+        if (isFullReviewButton(buttonId)) {
             return 650f;
         }
         return super.getConfirmationPromptWidth(buttonId);
@@ -229,7 +240,7 @@ public class OS_SpoonDirectoryIntel extends BaseIntelPlugin {
 
     @Override
     public void createConfirmationPrompt(Object buttonId, TooltipMakerAPI prompt) {
-        if (buttonId instanceof String[] && ((String[]) buttonId)[0].equals("full_review")) {
+        if (isFullReviewButton(buttonId)) {
             String[] arr = (String[]) buttonId;
             String heading = arr[1];
             String fullReview = arr[2];
@@ -272,7 +283,7 @@ public class OS_SpoonDirectoryIntel extends BaseIntelPlugin {
 
     @Override
     public String getConfirmText(Object buttonId) {
-        if (buttonId instanceof String[] && ((String[]) buttonId)[0].equals("full_review")) {
+        if (isFullReviewButton(buttonId)) {
             return "Close";
         }
         return super.getConfirmText(buttonId);
@@ -280,7 +291,7 @@ public class OS_SpoonDirectoryIntel extends BaseIntelPlugin {
 
     @Override
     public String getCancelText(Object buttonId) {
-        if (buttonId instanceof String[] && ((String[]) buttonId)[0].equals("full_review")) {
+        if (isFullReviewButton(buttonId)) {
             return null;
         }
         return super.getCancelText(buttonId);
@@ -288,7 +299,7 @@ public class OS_SpoonDirectoryIntel extends BaseIntelPlugin {
 
     @Override
     public void buttonPressConfirmed(Object buttonId, IntelUIAPI ui) {
-        if (buttonId instanceof String[] && ((String[]) buttonId)[0].equals("full_review")) {
+        if (isFullReviewButton(buttonId)) {
             return;
         }
         if (TAB_REGISTRY.equals(buttonId)) {
@@ -397,16 +408,17 @@ public class OS_SpoonDirectoryIntel extends BaseIntelPlugin {
 
         SectorEntityToken player = Global.getSector().getPlayerFleet();
         List<SpoonDinerEntry> diners = new ArrayList<>();
+        int survivalCateringCost = OS_ShoreLeaveBuff.getSurvivalCateringCost();
 
         for (MarketAPI market : Global.getSector().getEconomy().getMarketsCopy()) {
             if (market.getSize() >= 4 && !market.isHidden() && market.getPrimaryEntity() != null) {
-                String factionId = market.getFactionId();
+                String factionId = getMarketFactionId(market);
                 if (!OS_IsVanillaFaction.isVanilla(factionId)) continue;
 
                 SpoonDinerEntry entry = new SpoonDinerEntry();
                 entry.market = market;
-                entry.dishName = OS_ShoreLeaveBuff.getCompactHudPerk(factionId);
-                entry.price = OS_ShoreLeaveBuff.getMealPrice(factionId);
+                entry.dishName = OS_ShoreLeaveBuff.getShortPerkSummary(factionId);
+                entry.price = OS_ShoreLeaveBuff.getRegionalMealPrice(factionId, market, survivalCateringCost);
 
                 if (player != null && player.getLocationInHyperspace() != null && market.getPrimaryEntity().getLocationInHyperspace() != null) {
                     boolean sameSystem = player.getStarSystem() != null && player.getStarSystem() == market.getStarSystem();
@@ -423,12 +435,12 @@ public class OS_SpoonDirectoryIntel extends BaseIntelPlugin {
         Collections.sort(diners);
 
         float usableWidth = Math.max(260f, width);
-        float colColony = usableWidth * 0.21f;
-        float colSystem = usableWidth * 0.16f;
-        float colFaction = usableWidth * 0.14f;
-        float colPerk = usableWidth * 0.27f;
-        float colPrice = usableWidth * 0.10f;
-        float colDist = usableWidth * 0.12f;
+        float colColony = usableWidth * 0.18f;
+        float colSystem = usableWidth * 0.14f;
+        float colFaction = usableWidth * 0.12f;
+        float colPerk = usableWidth * 0.34f;
+        float colPrice = usableWidth * 0.11f;
+        float colDist = usableWidth * 0.11f;
 
         info.beginTable(Misc.getBasePlayerColor(), Misc.getDarkPlayerColor(), Misc.getBrightPlayerColor(), 20f,
             "Colony", colColony,
@@ -444,8 +456,8 @@ public class OS_SpoonDirectoryIntel extends BaseIntelPlugin {
             MarketAPI m = entry.market;
             String sysName = m.getStarSystem() != null ? m.getStarSystem().getBaseName() : "Deep Space";
             Color factionColor = getFactionColorSafe(m);
-            String factionDisplay = m.getFaction() != null ? getShortFactionName(m.getFactionId(), m.getFaction().getDisplayName()) : "Independent";
-            String priceStr = entry.price + " cr";
+            String factionDisplay = m.getFaction() != null ? getShortFactionName(getMarketFactionId(m), m.getFaction().getDisplayName()) : "Independent";
+            String priceStr = String.format("%,d cr", entry.price);
             String distStr = entry.inSystem ? "Here" : String.format("%.1f LY", entry.distLY);
             Color distColor = (entry.inSystem || isFirst) ? Misc.getPositiveHighlightColor() : Misc.getTextColor();
 
@@ -489,37 +501,37 @@ public class OS_SpoonDirectoryIntel extends BaseIntelPlugin {
         info.addSpacer(4f);
 
         addReviewCard(info, opad, spad,
-            "Sindrian Diktat: Supreme Executor's Volturnian Feast (600 cr)",
+            "Sindrian Diktat: Supreme Executor's Volturnian Feast (base 600 cr)",
             "Cruor Concourse",
             getFactionColorSafe("sindrian_diktat"),
-            "Sweet blue-shell lobster poached in fiery clarified pepper butter. Expensive, loud, and pure Askonia excess.",
-            "Sweet, tender blue-shell lobster poached in volcanic clarified pepper butter, served beside root mash and chilled purple reef wine. Every bite is seasoned with the hum of atmospheric fuel refineries and the paranoia of an authoritarian petrol-state.\n\nIt's absurdly expensive by spacer standards and everyone on the concourse knows who ordered it, which does your sensor discipline no favors. Still, before a major fleet engagement, nothing puts more steel in a gun crew's spine.",
+            "Sweet blue-shell lobster poached in fiery clarified pepper butter, served with spiced flatfish skewers. Expensive, loud, and pure Askonia excess.",
+            "Sweet, tender blue-shell lobster poached in volcanic clarified pepper butter, served beside spiced flatfish skewers and chilled purple reef wine. Every bite is seasoned with the hum of atmospheric fuel refineries and the paranoia of an authoritarian petrol-state.\n\nIt's absurdly expensive by spacer standards and everyone on the concourse knows who ordered it, which does your sensor discipline no favors. Still, before a major fleet engagement, nothing puts more steel in a gun crew's spine.",
             "Rating: 4.5 / 5 Spoons - \"Eat like a tyrant before the fuel tanks blow.\"",
             "Bones's Field Rule: \"Never eat shellfish when the Lion's Guard looks twitchy.\""
         );
 
         addReviewCard(info, opad, spad,
-            "Luddic Church: Pilgrim's Hearth Harvest Feast (200 cr)",
+            "Luddic Church: Pilgrim's Hearth Harvest Feast (base 200 cr)",
             "Gilead Refectory",
             getFactionColorSafe("luddic_church"),
-            "Real stone-ground barley bread, churned butter, and root stew from honest soil. Best recovery meal in the Sector.",
-            "Real stone-ground barley bread, salted hand-churned butter from Gilead's river valleys, and a thick earthenware pot of root vegetable stew. No bio-engineered stabilizers, no corporate branding.\n\nWhen your crew has spent two months breathing recycled air and scorched capacitor ozone in a steel corridor, real soil-grown food patches morale faster than a drydock crew patches armor.",
+            "Roasted fowl and barley pie, stone-ground sourdough with churned butter, and spiced cider from honest soil. Best recovery meal in the Sector.",
+            "Roasted fowl and barley pie, stone-ground sourdough with salted hand-churned butter from Gilead's river valleys, and a mug of hot spiced orchard cider. No bio-engineered stabilizers, no corporate branding.\n\nWhen your crew has spent two months breathing recycled air and scorched capacitor ozone in a steel corridor, real soil-grown food patches morale faster than a drydock crew patches armor.",
             "Rating: 5.0 / 5 Spoons - \"Church for your stomach. Amen.\"",
             "Bones's Field Rule: \"Chew slow, shut your mouth, and leave a modest tithe.\""
         );
 
         addReviewCard(info, opad, spad,
-            "Persean League: Archon's Grand Mezze Banquet (350 cr)",
+            "Persean League: Archon's Grand Mezze Banquet (base 350 cr)",
             "Kazeron Terraces",
             getFactionColorSafe("persean"),
-            "Rosemary lamb skewers, flatbread, and chilled citrus liqueur. Built for long-haul trade captains and merchant diplomacy.",
-            "Rosemary-rubbed skewers, wood-fired flatbread blistered crisp, and chilled mountain citrus liqueur that cuts through engine grease better than solvent.\n\nIt's engineered to flatter merchant princes, sure, but the pacing and light fare keep astrogators sharp across long hyperspace hauls. Sip the wine, smile politely, and double-check your docking invoice.",
+            "Rosemary lamb skewers, herbed flatbread, saffron waterfowl rice, and chilled citrus liqueur. Built for long-haul trade captains and merchant diplomacy.",
+            "Rosemary-rubbed lamb skewers, wood-fired flatbread blistered crisp, saffron waterfowl rice, and chilled mountain citrus liqueur that cuts through engine grease better than solvent.\n\nIt's engineered to flatter merchant princes, sure, but the pacing and light fare keep astrogators sharp across long hyperspace hauls. Sip the wine, smile politely, and double-check your docking invoice.",
             "Rating: 4.0 / 5 Spoons - \"Good diplomacy on an empty stomach.\"",
             "Bones's Field Rule: \"Sip the wine, laugh at terrible jokes, and check docking tariffs.\""
         );
 
         addReviewCard(info, opad, spad,
-            "Independents: Loaded Spacer's Full-Burn Set (200 cr)",
+            "Independents: Loaded Spacer's Full-Burn Diner Set (base 200 cr)",
             "The 24-Hour Airlock",
             getFactionColorSafe("independent"),
             "Thick beef stew, buttered waffles, and scalded black coffee. The unpretentious backbone of the hyper-lanes.",
@@ -529,7 +541,7 @@ public class OS_SpoonDirectoryIntel extends BaseIntelPlugin {
         );
 
         addReviewCard(info, opad, spad,
-            "Tri-Tachyon: Executive Synth-Steak Suite (450 cr)",
+            "Tri-Tachyon: Executive Synth-Steak Suite (base 450 cr)",
             "Port Tse Corporate Lounge",
             getFactionColorSafe("tritachyon"),
             "Laser-seared synthetic fillet paired with cognitive nootropics. Expensive, sterile, and terrifyingly effective for recon watches.",
@@ -539,31 +551,31 @@ public class OS_SpoonDirectoryIntel extends BaseIntelPlugin {
         );
 
         addReviewCard(info, opad, spad,
-            "Hegemony: Commissary Auxiliary Rations (150 cr)",
+            "Hegemony: Commissary Auxiliary Rations (base 150 cr)",
             "Chicomoztoc Gantry Mess",
             getFactionColorSafe("hegemony"),
-            "Composite hardtack and iron-soy stew. Zero joy, cheap, and keeps warships combat-ready on long patrols.",
-            "Dense hardtack with the tensile strength to patch a micrometeorite breach, alongside a steaming bowl of grey iron-soy slurry and bitter chicory coffee.\n\nZero garlic, zero pepper, zero frills. It tastes like naval primer and standing orders, and it stretches your supply stores while getting combat readiness back online fast.",
+            "Composite hardtack, aged synth-cheese, and iron-soy stew. Zero joy, cheap, and keeps warships combat-ready on long patrols.",
+            "Dense hardtack with the tensile strength to patch a micrometeorite breach, alongside aged synth-cheese, a steaming bowl of grey iron-soy stew, and bitter chicory coffee.\n\nZero garlic, zero pepper, zero frills. It tastes like naval primer and standing orders, and it stretches your supply stores while getting combat readiness back online fast.",
             "Rating: 2.5 / 5 Spoons - \"Eat it standing up. Tastes like martial law.\"",
             "Bones's Field Rule: \"Never complain. The cook has friends in the military police.\""
         );
 
         addReviewCard(info, opad, spad,
-            "Pirates: Fringe Scavenger Platter (100 cr)",
+            "Pirates: Fringe Scavenger Platter (base 100 cr)",
             "Donkers Salvage Yards",
             getFactionColorSafe("pirates"),
             "Charred mystery ribs, peppery fungal goulash, and harsh moonshine. Loud, reckless, and fuels a salvage raid.",
-            "Unidentified ribs charred black over open heat, drenched in blistering fungal mash and washed down with moonshine distilled from fermented hydroponic runoff.\n\nYour crew will be too loud to sneak past a blind sensor buoy, but they'll strip twice as much usable scrap out of a drifting wreck.",
+            "Unidentified ribs charred black over open heat, drenched in blistering fungal mash and washed down with moonshine distilled from fermented hydroponic runoff.\n\nYour crew will be too loud to sneak past a blind sensor buoy, but they'll strip a tenth more usable scrap out of a drifting wreck.",
             "Rating: 2.0 / 5 Spoons - \"Hazard pay required. I loved every filthy bite.\"",
             "Bones's Field Rule: \"Keep your sidearm unclasped, and never ask what animal it was.\""
         );
 
         addReviewCard(info, opad, spad,
-            "Luddic Path: Ascetic Penance Rations (50 cr)",
+            "Luddic Path: Ascetic Penance Rations (base 50 cr)",
             "Cell Bunker Galley",
             getFactionColorSafe("luddic_path"),
-            "Unsalted root broth and tough mutton. Miserable, dirt-cheap, and hardens crews for emergency burns.",
-            "Unsalted turnip broth simmered over bare coils beside rock-hard root cakes. Cell fighters hammered off the seasoning injectors because culinary pleasure is heresy.\n\nIt drags down normal readiness recovery, but a crew that survives this bunkhouse gruel barely flinches when you slam the emergency burn or direct-jump drives.",
+            "Boiled turnip mash, tough salted mutton, and bitter herbal broth. Miserable, dirt-cheap, and hardens crews for emergency burns.",
+            "Boiled wild turnip mash, tough salted mutton, and bitter herbal broth simmered over bare coils. Cell fighters hammered off the seasoning injectors because culinary pleasure is heresy.\n\nIt drags down normal readiness recovery on combat ships, but a crew that survives this bunkhouse gruel barely flinches when you slam the emergency burn or direct-jump drives.",
             "Rating: 0.5 / 5 Spoons - \"Penance, indeed. May the Prophet forgive the cook.\"",
             "Bones's Field Rule: \"Do not ask for salt. It will start a theological tribunal.\""
         );
@@ -651,13 +663,13 @@ public class OS_SpoonDirectoryIntel extends BaseIntelPlugin {
         bullet(info);
         int baseRespec = OS_OfficerFriendship.isSurvivalMode() ? OS_OfficerFriendship.SURVIVAL_BASE_RESPEC_CREDITS : OS_OfficerFriendship.BASE_RESPEC_CREDITS;
         int loyalRespec = OS_OfficerFriendship.isSurvivalMode() ? OS_OfficerFriendship.SURVIVAL_LOYAL_RESPEC_CREDITS : OS_OfficerFriendship.LOYAL_RESPEC_CREDITS;
-        String baseCostStr = "1 SP & " + Misc.getDGSCredits(baseRespec) + " credits";
-        String loyalCostStr = "1 SP & " + Misc.getDGSCredits(loyalRespec) + " credits";
+        String baseCostStr = "1 SP & " + Misc.getDGSCredits(baseRespec);
+        String loyalCostStr = "1 SP & " + Misc.getDGSCredits(loyalRespec);
         addBullet(info, "Favorable Colleague (25%+): +10% Officer Mentoring & Fleet Bonus XP.", spad, Misc.getHighlightColor(), "25%+", "+10%");
         addBullet(info, "Trusted Comrade (50%+): Unlocks Wardroom Tactical Debrief (unlearn any combat skill for " + baseCostStr + ") and +25% Mentoring & Bonus XP.", spad, Misc.getPositiveHighlightColor(), "50%+", baseCostStr, "+25%");
-        addBullet(info, "Loyal Confidant (75%+): Cuts skill retraining credit cost in half (" + loyalCostStr + "), +50% Mentoring & Bonus XP, and +2 days Shore Leave duration when dining together.", spad, Misc.getPositiveHighlightColor(), "75%+", loyalCostStr, "+50%", "+2 days");
-        addBullet(info, "On Leave Synergy: Inactive reserve officers earn +5% bonus Camaraderie when dining and suffer 5% less retraining strain.", spad, Misc.getHighlightColor(), "On Leave Synergy", "+5%");
-        addBullet(info, "Retraining temporarily strains Camaraderie (-10% to -20%).", spad, Misc.getHighlightColor(), "-10% to -20%");
+        addBullet(info, "Loyal Confidant (75%+): Cuts skill retraining credit cost in half (" + loyalCostStr + "), +50% Mentoring & Bonus XP, and +2 days Shore Leave duration when dining together (also granted by base-liked regional meals and banquets).", spad, Misc.getPositiveHighlightColor(), "75%+", loyalCostStr, "+50%", "+2 days");
+        addBullet(info, "On Leave Synergy: Inactive reserve officers earn +5% bonus Camaraderie on non-disliked meals and suffer 5% less retraining strain.", spad, Misc.getHighlightColor(), "On Leave Synergy", "+5%");
+        addBullet(info, "Retraining temporarily strains Camaraderie (-10% to -20%; -5% to -15% On Leave). Elite SP upgrades are not refunded.", spad, Misc.getHighlightColor(), "-10% to -20%", "-5% to -15%");
         unindent(info);
         info.addSpacer(6f);
 
@@ -674,7 +686,7 @@ public class OS_SpoonDirectoryIntel extends BaseIntelPlugin {
                 String summary = OS_OfficerFriendship.getFriendshipPerkSummary(officer);
                 Color statusColor = OS_OfficerFriendship.isLoyal(officer) ? Misc.getPositiveHighlightColor()
                         : (OS_OfficerFriendship.canRetrain(officer) ? Misc.getHighlightColor() : Misc.getTextColor());
-                addBullet(info, officer.getNameString() + " [" + dutyTag + "] (Lvl " + officer.getStats().getLevel() + ", " + personality + ", " + fs + "%): " + summary,
+                addBullet(info, officer.getNameString() + " [" + dutyTag + "] (" + OS_OfficerMentoring.formatOfficerLevel(officer) + ", " + personality + ", " + fs + "%): " + summary,
                     spad, statusColor, officer.getNameString(), "[" + dutyTag + "]", fs + "%");
             }
             unindent(info);
@@ -682,26 +694,49 @@ public class OS_SpoonDirectoryIntel extends BaseIntelPlugin {
         info.addSpacer(8f);
 
         // Section C: Regional Pre-Sortie Menu & Cargo Provisions
+        int survivalCatering = OS_ShoreLeaveBuff.getSurvivalCateringCost();
         info.addSectionHeading("Section C: Regional Pre-Sortie Menu (Core Factions, Size 4+)", Alignment.LMID, opad);
+        if (survivalCatering > 0) {
+            info.addPara(String.format("Prices below are base rates (x2 during food shortages) plus %,d cr current Survival crew catering.", survivalCatering), Misc.getGrayColor(), spad);
+        } else {
+            info.addPara("Prices below are base rates (x2 during local food shortages).", Misc.getGrayColor(), spad);
+        }
         bullet(info);
-        addBullet(info, "Luddic Path (50 cr): " + OS_ShoreLeaveBuff.getMealPerkSummary("luddic_path"), spad, Misc.getHighlightColor(), "50 cr");
-        addBullet(info, "Pirates (100 cr): " + OS_ShoreLeaveBuff.getMealPerkSummary("pirates"), spad, Misc.getHighlightColor(), "100 cr");
-        addBullet(info, "Hegemony (150 cr): " + OS_ShoreLeaveBuff.getMealPerkSummary("hegemony"), spad, Misc.getHighlightColor(), "150 cr");
-        addBullet(info, "Luddic Church (200 cr): " + OS_ShoreLeaveBuff.getMealPerkSummary("luddic_church"), spad, Misc.getHighlightColor(), "200 cr");
-        addBullet(info, "Independents / Player (200 cr): " + OS_ShoreLeaveBuff.getMealPerkSummary("independent"), spad, Misc.getHighlightColor(), "200 cr");
-        addBullet(info, "Persean League (350 cr): " + OS_ShoreLeaveBuff.getMealPerkSummary("persean"), spad, Misc.getHighlightColor(), "350 cr");
-        addBullet(info, "Tri-Tachyon (450 cr): " + OS_ShoreLeaveBuff.getMealPerkSummary("tritachyon"), spad, Misc.getHighlightColor(), "450 cr");
-        addBullet(info, "Sindrian Diktat (600 cr): " + OS_ShoreLeaveBuff.getMealPerkSummary("sindrian_diktat"), spad, Misc.getHighlightColor(), "600 cr");
+        addMenuBullet(info, "Luddic Path", "luddic_path", survivalCatering, spad);
+        addMenuBullet(info, "Pirates", "pirates", survivalCatering, spad);
+        addMenuBullet(info, "Hegemony", "hegemony", survivalCatering, spad);
+        addMenuBullet(info, "Luddic Church", "luddic_church", survivalCatering, spad);
+        addMenuBullet(info, "Independents / Player", "independent", survivalCatering, spad);
+        addMenuBullet(info, "Persean League", "persean", survivalCatering, spad);
+        addMenuBullet(info, "Tri-Tachyon", "tritachyon", survivalCatering, spad);
+        addMenuBullet(info, "Sindrian Diktat", "sindrian_diktat", survivalCatering, spad);
         unindent(info);
         info.addSpacer(4f);
 
         info.addPara("Cargo Hold Provisions (Scaled 1-10 units by crew count):", Misc.getHighlightColor(), spad);
         bullet(info);
-        addBullet(info, "Volturnian Lobster (21d): " + OS_ShoreLeaveBuff.getMealPerkSummary("lobster_feast") + " | +20% to +25% Camaraderie.", spad, Misc.getPositiveHighlightColor(), "21d", "+20% to +25%");
-        addBullet(info, "Luxury Goods (21d): " + OS_ShoreLeaveBuff.getMealPerkSummary("luxury_feast") + " | +15% to +20% Camaraderie.", spad, Misc.getPositiveHighlightColor(), "21d", "+15% to +20%");
-        addBullet(info, "Famine Relief Stew (10x Food, 14d): " + OS_ShoreLeaveBuff.getMealPerkSummary("famine_stew") + " | +5 Faction Rep (30d per-market cooldown).", spad, Misc.getPositiveHighlightColor(), "10x Food", "+5 Faction Rep");
+        addBullet(info, "Volturnian Lobster (21d): " + OS_ShoreLeaveBuff.getMealPerkSummary("lobster_feast") + " | +20% to +25% Camaraderie (+5% On Leave).", spad, Misc.getPositiveHighlightColor(), "21d", "+20% to +25%");
+        addBullet(info, "Luxury Goods (21d): " + OS_ShoreLeaveBuff.getMealPerkSummary("luxury_feast") + " | +15% to +20% Camaraderie (+5% On Leave).", spad, Misc.getPositiveHighlightColor(), "21d", "+15% to +20%");
+        addBullet(info, "Famine Relief Stew (10x Food, 14d): " + OS_ShoreLeaveBuff.getMealPerkSummary("famine_stew") + " | +10% to +15% Camaraderie (+5% On Leave), +5 Faction Rep on non-player markets (30d per-market cooldown).", spad, Misc.getPositiveHighlightColor(), "10x Food", "+10% to +15%", "+5 Faction Rep");
         unindent(info);
         info.addSpacer(10f);
+    }
+
+    private void addMenuBullet(TooltipMakerAPI info, String label, String factionKey, int survivalCatering, float pad) {
+        int base = OS_ShoreLeaveBuff.getMealPrice(factionKey);
+        String priceStr = survivalCatering > 0
+                ? String.format("%,d cr", base + survivalCatering)
+                : String.format("%,d cr", base);
+        addBullet(info, label + " (" + priceStr + "): " + OS_ShoreLeaveBuff.getMealPerkSummary(factionKey), pad, Misc.getHighlightColor(), priceStr);
+    }
+
+    private static String getMarketFactionId(MarketAPI m) {
+        if (m == null) return null;
+        String factionId = m.getFactionId();
+        if ((factionId == null || factionId.isEmpty()) && m.getFaction() != null) {
+            factionId = m.getFaction().getId();
+        }
+        return factionId;
     }
 
     public static String getStationOfOrigin(String factionId) {
@@ -758,17 +793,20 @@ public class OS_SpoonDirectoryIntel extends BaseIntelPlugin {
     @Override
     public SectorEntityToken getMapLocation(SectorMapAPI map) {
         MarketAPI closest = null;
+        boolean closestInSystem = false;
         float minDist = Float.MAX_VALUE;
         SectorEntityToken player = Global.getSector().getPlayerFleet();
         if (player == null || player.getLocationInHyperspace() == null) return null;
 
         for (MarketAPI m : Global.getSector().getEconomy().getMarketsCopy()) {
             if (m.getSize() >= 4 && !m.isHidden() && m.getPrimaryEntity() != null && m.getPrimaryEntity().getLocationInHyperspace() != null) {
-                if (!OS_IsVanillaFaction.isVanilla(m.getFactionId())) continue;
-                float dist = Misc.getDistance(player.getLocationInHyperspace(), m.getPrimaryEntity().getLocationInHyperspace());
-                if (dist < minDist) {
+                if (!OS_IsVanillaFaction.isVanilla(getMarketFactionId(m))) continue;
+                boolean sameSystem = player.getStarSystem() != null && player.getStarSystem() == m.getStarSystem();
+                float dist = sameSystem ? 0f : Misc.getDistance(player.getLocationInHyperspace(), m.getPrimaryEntity().getLocationInHyperspace());
+                if ((sameSystem && !closestInSystem) || (sameSystem == closestInSystem && dist < minDist)) {
                     minDist = dist;
                     closest = m;
+                    closestInSystem = sameSystem;
                 }
             }
         }

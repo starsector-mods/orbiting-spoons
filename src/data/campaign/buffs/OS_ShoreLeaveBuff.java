@@ -6,10 +6,16 @@ import java.util.List;
 import com.fs.starfarer.api.EveryFrameScript;
 import com.fs.starfarer.api.Global;
 import com.fs.starfarer.api.campaign.CampaignFleetAPI;
+import com.fs.starfarer.api.campaign.CargoAPI;
 import com.fs.starfarer.api.campaign.InteractionDialogAPI;
+import com.fs.starfarer.api.campaign.econ.MarketAPI;
+import com.fs.starfarer.api.campaign.econ.SubmarketAPI;
 import com.fs.starfarer.api.campaign.rules.MemoryAPI;
 import com.fs.starfarer.api.fleet.FleetMemberAPI;
+import com.fs.starfarer.api.impl.campaign.ids.Commodities;
+import com.fs.starfarer.api.impl.campaign.ids.Conditions;
 import com.fs.starfarer.api.impl.campaign.ids.Stats;
+import com.fs.starfarer.api.impl.campaign.ids.Submarkets;
 import com.fs.starfarer.api.ui.HintPanelAPI;
 import com.fs.starfarer.api.ui.LabelAPI;
 import com.fs.starfarer.api.util.Misc;
@@ -125,6 +131,26 @@ public class OS_ShoreLeaveBuff implements EveryFrameScript {
         }
     }
 
+    public static boolean hasFoodShortage(MarketAPI market) {
+        if (market == null) return false;
+        if (market.hasCondition(Conditions.EVENT_FOOD_SHORTAGE)) return true;
+        var food = market.getCommodityData(Commodities.FOOD);
+        return food != null && food.getDeficitQuantity() > 0;
+    }
+
+    /** A regional meal for the crew costs an additional half-day of crew payroll in Survival. */
+    public static int getSurvivalCateringCost() {
+        if (!Misc.isExtended()) return 0;
+        CampaignFleetAPI fleet = Global.getSector().getPlayerFleet();
+        if (fleet == null || fleet.getCargo() == null || fleet.getFleetData() == null) return 0;
+        return Math.max(0, Math.round(Misc.computeTotalCrewSalaryForPlayerFleet() / 60f));
+    }
+
+    public static int getRegionalMealPrice(String factionId, MarketAPI market, int survivalCateringCost) {
+        int basePrice = getMealPrice(factionId);
+        return (hasFoodShortage(market) ? basePrice * 2 : basePrice) + survivalCateringCost;
+    }
+
     /** Single source of truth for base Shore Leave durations. */
     public static float getBaseDuration(String factionId) {
         String key = normalizeFactionKey(factionId);
@@ -161,7 +187,7 @@ public class OS_ShoreLeaveBuff implements EveryFrameScript {
             case "luddic_church":
                 return "+15% Ship Repair Rate, -10% Non-Combat Crew Loss | Downside: -5% Fleet Acceleration";
             case "luddic_path":
-                return "-15% Emergency Burn & Direct Jump CR Cost | Downside: -5% Daily CR Recovery";
+                return "-15% Emergency Burn & Direct Jump CR Cost | Downside: -5% Daily CR Recovery (Combat Ships)";
             case "pirates":
                 return "+10% Post-Battle Salvage | Downside: +15% Sensor Profile";
             case "persean":
@@ -169,7 +195,7 @@ public class OS_ShoreLeaveBuff implements EveryFrameScript {
             case "lobster_feast":
                 return "+5% Max CR (Combat Ships), -5% Supply Upkeep | Downside: +10% Sensor Profile";
             case "luxury_feast":
-                return "+10% Daily CR Recovery, +10% Ship Repair Rate | Downside: -5% Fleet Acceleration";
+                return "+10% Daily CR Recovery (Combat Ships), +10% Ship Repair Rate | Downside: -5% Fleet Acceleration";
             case "famine_stew":
                 return "-5% Supply Upkeep, +10% Ship Repair Rate | Downside: -5% Fleet Acceleration";
             default:
@@ -231,9 +257,13 @@ public class OS_ShoreLeaveBuff implements EveryFrameScript {
             } else if (dialog.getInteractionTarget().getName() != null) {
                 stationName = dialog.getInteractionTarget().getName();
             }
-            if (stationName != null) {
+            if (stationName != null && !stationName.isEmpty()) {
                 mem.set(KEY_STATION, stationName);
+            } else {
+                mem.unset(KEY_STATION);
             }
+        } else {
+            mem.unset(KEY_STATION);
         }
 
         applyStatsToFleet();
@@ -331,7 +361,7 @@ public class OS_ShoreLeaveBuff implements EveryFrameScript {
                 break;
 
             case "pirates":
-                playerFleet.getStats().getDynamic().getStat(Stats.BATTLE_SALVAGE_MULT_FLEET).modifyPercent(BUFF_ID, 10f, "Scavenger platter grit");
+                playerFleet.getStats().getDynamic().getStat(Stats.BATTLE_SALVAGE_MULT_FLEET).modifyFlat(BUFF_ID, 0.10f, "Scavenger platter grit");
                 playerFleet.getStats().getSensorProfileMod().modifyPercent(BUFF_ID, 15f, "Rowdy corsair watch");
                 break;
 
@@ -411,33 +441,53 @@ public class OS_ShoreLeaveBuff implements EveryFrameScript {
         playerFleet.getStats().getDynamic().getStat(Stats.GO_DARK_DETECTED_AT_MULT).unmodify(BUFF_ID + "_lux");
         playerFleet.getStats().getFleetwideMaxBurnMod().unmodifyFlat(BUFF_ID);
 
-        // Strip ship-level stats
+        // Strip ship-level stats from active fleet
         for (FleetMemberAPI m : playerFleet.getFleetData().getMembersListCopy()) {
-            m.getStats().getSuppliesPerMonth().unmodify(BUFF_ID);
-            m.getStats().getSuppliesPerMonth().unmodify(BUFF_ID + "_lobster");
-            m.getStats().getSuppliesPerMonth().unmodify(BUFF_ID + "_lux");
-            m.getStats().getMaxCombatReadiness().unmodify(BUFF_ID);
-            m.getStats().getBaseCRRecoveryRatePercentPerDay().unmodify(BUFF_ID);
-            m.getStats().getBaseCRRecoveryRatePercentPerDay().unmodify(BUFF_ID + "_path");
-            m.getStats().getBaseCRRecoveryRatePercentPerDay().unmodify(BUFF_ID + "_gruel");
-            m.getStats().getBaseCRRecoveryRatePercentPerDay().unmodify(BUFF_ID + "_lobster");
-            m.getStats().getBaseCRRecoveryRatePercentPerDay().unmodify(BUFF_ID + "_lux");
-            m.getStats().getBaseCRRecoveryRatePercentPerDay().unmodify(BUFF_ID + "_relief");
-            m.getStats().getRepairRatePercentPerDay().unmodify(BUFF_ID);
-            m.getStats().getCrewLossMult().unmodify(BUFF_ID);
-            m.getStats().getDynamic().getStat(Stats.CORONA_EFFECT_MULT).unmodify(BUFF_ID);
-            m.getStats().getSuppliesToRecover().unmodify(BUFF_ID);
+            unapplyStatsFromMember(m);
         }
+
+        // Also strip from mothballed/stored player ships so removed vessels do not retain expired buffs
+        unapplyStatsFromStoredShips();
 
         // Always strip legacy permanent officer doctrine modifiers if present
         OS_OfficerFriendship.unapplyLoyalBonus(playerFleet);
     }
 
+    private static void unapplyStatsFromMember(FleetMemberAPI m) {
+        if (m == null || m.getStats() == null) return;
+        m.getStats().getSuppliesPerMonth().unmodify(BUFF_ID);
+        m.getStats().getSuppliesPerMonth().unmodify(BUFF_ID + "_lobster");
+        m.getStats().getSuppliesPerMonth().unmodify(BUFF_ID + "_lux");
+        m.getStats().getMaxCombatReadiness().unmodify(BUFF_ID);
+        m.getStats().getBaseCRRecoveryRatePercentPerDay().unmodify(BUFF_ID);
+        m.getStats().getBaseCRRecoveryRatePercentPerDay().unmodify(BUFF_ID + "_path");
+        m.getStats().getBaseCRRecoveryRatePercentPerDay().unmodify(BUFF_ID + "_gruel");
+        m.getStats().getBaseCRRecoveryRatePercentPerDay().unmodify(BUFF_ID + "_lobster");
+        m.getStats().getBaseCRRecoveryRatePercentPerDay().unmodify(BUFF_ID + "_lux");
+        m.getStats().getBaseCRRecoveryRatePercentPerDay().unmodify(BUFF_ID + "_relief");
+        m.getStats().getRepairRatePercentPerDay().unmodify(BUFF_ID);
+        m.getStats().getCrewLossMult().unmodify(BUFF_ID);
+        m.getStats().getDynamic().getStat(Stats.CORONA_EFFECT_MULT).unmodify(BUFF_ID);
+        m.getStats().getSuppliesToRecover().unmodify(BUFF_ID);
+    }
+
+    private static void unapplyStatsFromStoredShips() {
+        if (Global.getSector() == null || Global.getSector().getEconomy() == null) return;
+        for (MarketAPI market : Global.getSector().getEconomy().getMarketsCopy()) {
+            SubmarketAPI storage = market.getSubmarket(Submarkets.SUBMARKET_STORAGE);
+            if (storage == null) continue;
+            CargoAPI cargo = storage.getCargoNullOk();
+            if (cargo == null || cargo.getMothballedShips() == null) continue;
+            for (FleetMemberAPI m : cargo.getMothballedShips().getMembersListCopy()) {
+                unapplyStatsFromMember(m);
+            }
+        }
+    }
+
     public static void syncOnLoad() {
-        lastHintText = null;
-        activeHintSlot = -1;
         data.campaign.intel.OS_SpoonDirectoryIntel.addIntelIfNeeded();
         if (isBuffActive()) {
+            lastHintText = null;
             applyStatsToFleet();
             ensureScriptAdded();
         } else {
@@ -457,10 +507,9 @@ public class OS_ShoreLeaveBuff implements EveryFrameScript {
     }
 
     public static void clearCampaignHint() {
-        if (Global.getSector() == null || Global.getSector().getCampaignUI() == null) return;
-        HintPanelAPI hintPanel = Global.getSector().getCampaignUI().getHintPanel();
-        if (hintPanel != null && activeHintSlot >= 0) {
-            if (hintPanel.hasHint(activeHintSlot)) {
+        if (Global.getSector() != null && Global.getSector().getCampaignUI() != null && activeHintSlot >= 0) {
+            HintPanelAPI hintPanel = Global.getSector().getCampaignUI().getHintPanel();
+            if (hintPanel != null && hintPanel.hasHint(activeHintSlot)) {
                 if (!OS_ModConfig.isSmoothFadeOnExpiry()) {
                     hintPanel.setOpacity(activeHintSlot, 0f);
                 }
@@ -538,7 +587,8 @@ public class OS_ShoreLeaveBuff implements EveryFrameScript {
             };
         }
 
-        if (!text.equals(lastHintText) || !hintPanel.hasHint(activeHintSlot)) {
+        String cacheKey = hudStyle + "|" + warnLow + "|" + text;
+        if (!cacheKey.equals(lastHintText) || !hintPanel.hasHint(activeHintSlot)) {
             LabelAPI label = hintPanel.setHint(activeHintSlot, text, Misc.getBasePlayerColor());
             if (label != null) {
                 label.setHighlight(highlights);
@@ -551,7 +601,7 @@ public class OS_ShoreLeaveBuff implements EveryFrameScript {
                     label.stopBlinking();
                 }
             }
-            lastHintText = text;
+            lastHintText = cacheKey;
         }
     }
 
@@ -561,6 +611,7 @@ public class OS_ShoreLeaveBuff implements EveryFrameScript {
         for (FleetMemberAPI m : fleet.getFleetData().getMembersListCopy()) {
             if (m.isFighterWing()) continue;
             hash = 31 * hash + (m.getId() != null ? m.getId().hashCode() : 0);
+            hash = 31 * hash + (m.isCivilian() ? 1 : 0);
         }
         return hash;
     }

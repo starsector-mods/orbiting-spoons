@@ -26,8 +26,30 @@ public class OS_IsVanillaFaction extends BaseCommandPlugin {
 
     @Override
     public boolean execute(String ruleId, InteractionDialogAPI dialog, List<Misc.Token> params, Map<String, MemoryAPI> memoryMap) {
-        String factionId = OS_PickRandomOfficer.getFactionId(dialog, memoryMap);
-        if (factionId == null) return false;
+        String factionId = null;
+        if (memoryMap != null) {
+            var factionMem = memoryMap.get(com.fs.starfarer.api.campaign.rules.MemKeys.FACTION);
+            if (factionMem != null && factionMem.contains("$id")) {
+                factionId = factionMem.getString("$id");
+            }
+            if ((factionId == null || factionId.isEmpty()) && memoryMap.get(com.fs.starfarer.api.campaign.rules.MemKeys.MARKET) != null) {
+                var marketMem = memoryMap.get(com.fs.starfarer.api.campaign.rules.MemKeys.MARKET);
+                if (marketMem.contains("$factionId")) {
+                    factionId = marketMem.getString("$factionId");
+                }
+            }
+        }
+        if ((factionId == null || factionId.isEmpty()) && dialog != null && dialog.getInteractionTarget() != null) {
+            if (dialog.getInteractionTarget().getMarket() != null) {
+                factionId = dialog.getInteractionTarget().getMarket().getFactionId();
+                if ((factionId == null || factionId.isEmpty()) && dialog.getInteractionTarget().getMarket().getFaction() != null) {
+                    factionId = dialog.getInteractionTarget().getMarket().getFaction().getId();
+                }
+            } else if (dialog.getInteractionTarget().getFaction() != null) {
+                factionId = dialog.getInteractionTarget().getFaction().getId();
+            }
+        }
+        if (factionId == null || factionId.isEmpty()) return false;
         return VANILLA_FACTIONS.contains(factionId.toLowerCase());
     }
     

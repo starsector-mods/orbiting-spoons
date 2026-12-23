@@ -39,11 +39,11 @@ public class OS_ModPlugin extends BaseModPlugin {
             }
         }
 
+        // Refresh mod settings (LunaLib or JSON config) before syncing HUD hints
+        OS_ModConfig.refreshConfig();
+
         // Sync buff state from save memory keys
         OS_ShoreLeaveBuff.syncOnLoad();
-
-        // Refresh mod settings (LunaLib or JSON config)
-        OS_ModConfig.refreshConfig();
 
         // Ensure the directory intel exists
         OS_SpoonDirectoryIntel.addIntelIfNeeded();

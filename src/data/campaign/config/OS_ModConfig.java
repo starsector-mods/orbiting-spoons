@@ -16,11 +16,11 @@ public class OS_ModConfig {
     public static final String STYLE_FULL = "Full";
     public static final String STYLE_OFF = "Off";
 
-    private static String cachedHudStyle = null;
-    private static boolean cachedWarnLow = true;
-    private static boolean cachedSmoothFade = true;
-    private static boolean jsonLoadedOnce = false;
-    private static long lastLunaCheckMs = 0L;
+    private static volatile String cachedHudStyle = null;
+    private static volatile boolean cachedWarnLow = true;
+    private static volatile boolean cachedSmoothFade = true;
+    private static volatile boolean jsonLoadedOnce = false;
+    private static volatile long lastLunaCheckMs = 0L;
 
     public static boolean isLunaLibEnabled() {
         if (Global.getSettings() == null || Global.getSettings().getModManager() == null) return false;
